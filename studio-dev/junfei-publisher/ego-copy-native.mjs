@@ -1,3 +1,4 @@
+import {confirmNativeCopyDialog} from './ego-copy-confirmation.mjs';
 // Native source-row Copy. The route is observed from the UI at runtime; no
 // undocumented copy endpoint is synthesized. SKU correction is a later step.
 import {queryDrafts} from './ego-collection-lookup.mjs';
@@ -49,13 +50,14 @@ export async function submitNativeCopy(page,input,record,persist){
   XMLHttpRequest.prototype.send=function(body){const q=targets.get(this),s=window.__nativeCopyWrite;
    if(q?.method==='POST'&&q.url.origin==='https://app.junfeikuajing.com'&&q.url.pathname.startsWith('/api/amazon/goods/')){
     const payload=JSON.parse(body),ids=Array.isArray(payload.ids)?payload.ids:payload.id!==undefined?[payload.id]:[];
+    if(payload.random_identifiers===true)throw Error('禁止随机改写原父子SKU及UPC');
     if(!/(?:^|\/)copy(?:\/|$)/.test(q.url.pathname)||s.requests.length||ids.length!==1||String(ids[0])!==publishId)throw Error('拦截非目标复制或重复复制请求');
     const request={path:q.url.pathname,payload,sentAt:new Date().toISOString(),response:null};s.requests.push(request);
     this.addEventListener('loadend',()=>{let value;try{value=JSON.parse(this.responseText);}catch{}request.response={httpStatus:this.status,body:value};},{once:true});
    }return send.call(this,body);
   };
  },publishId);
- try{await page.click(action);await page.waitForFunction(()=>window.__nativeCopyWrite?.requests.some(v=>v.response),undefined,{timeout:25000});}
+ try{await page.click(action);await confirmNativeCopyDialog(page,publishId,record,persist);await page.waitForFunction(()=>window.__nativeCopyWrite?.requests.some(v=>v.response),undefined,{timeout:25000});}
  finally{
   record.nativeRequests=await page.evaluate(()=>window.__nativeCopyWrite?.requests||[]);await persist();
   await page.evaluate(()=>{const s=window.__nativeCopyWrite;if(s){XMLHttpRequest.prototype.open=s.open;XMLHttpRequest.prototype.send=s.send;delete window.__nativeCopyWrite;}});

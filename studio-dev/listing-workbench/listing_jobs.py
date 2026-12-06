@@ -143,10 +143,19 @@ def public(job,*,include_result=False,reused=False):
         result['exhaustedContinuation'] = {key:copy.deepcopy(continuation[key]) for key in
             ('id','scope','phase','requestId','authorizedAt','originalError','receipts','stageResponses',
              'error','pendingOperations','limits','bulletsSha256','bulletSha256s') if key in continuation}
+    if job.get('authorizedRepairRounds'):
+        result['authorizedRepairRounds'] = [{key:copy.deepcopy(scope[key]) for key in ('id','scope','authorizedRepairRound','phase','requestId','authorizedAt','previousScopeId','previousReviewReceiptId','limits','stageResponses','error','pendingOperations') if key in scope} for scope in job['authorizedRepairRounds']]
+    if job.get('supplierScopeContinuation'):
+        result['supplierScopeContinuation']={k:copy.deepcopy(job['supplierScopeContinuation'][k])for k in
+            ('id','requestId','phase','authorizedAt','authorizedInputDigest','sourceProof','historicalReceiptsRetained','newInitialCalls','newPolishCalls','newRevisionCalls','intents','stageResponses','error')if k in job['supplierScopeContinuation']}
     if include_result and result['resultAvailable']:
         result['result']=copy.deepcopy(job['result'])
         if job['status']=='applied' and isinstance(job.get('appliedCopy'),dict):
             result['result']['copy']=copy.deepcopy(job['appliedCopy'])
+    if isinstance(job.get('exhaustedReviewAudit'),dict):
+        scope=job['exhaustedReviewAudit'];result['exhaustedReviewAudit']={key:copy.deepcopy(scope[key])for key in ('id','requestId','phase','limits','stageResponses','error','requestCorrection')if key in scope}
+    if isinstance(job.get('targetAfterAudit'),dict):
+        scope=job['targetAfterAudit'];result['targetAfterAudit']={key:copy.deepcopy(scope[key])for key in ('id','requestId','phase','limits','stageResponses','error','requestCorrection','editorialRevision','requestedRewrite')if key in scope}
     return result
 
 
@@ -175,7 +184,22 @@ def apply_result(conn,job):
     revision,state=workspace(conn)
     try:
         product=product_for(state,job['productId'])
-        matches=digest(input_snapshot(state,product,job['market']))==job['inputDigest']
+        scope=job.get('targetAfterAudit') or {}
+        scope=scope.get('requestedRewrite') or scope
+        scope=scope.get('scopeExpansion') or scope
+        scope=scope.get('singleRemaining') or scope
+        scope=scope.get('preparedReview') or scope
+        scope=scope.get('constraintCorrection') or scope
+        scope=scope.get('shortBulletReview') or scope
+        expected=scope.get('authorizedInputDigest') if scope.get('phase')=='completed' and (scope.get('editorialRevision') or scope.get('rewriteRequest')) else job['inputDigest']
+        source_scope=job.get('supplierScopeContinuation')or{}
+        if source_scope.get('phase')=='completed':expected=source_scope['authorizedInputDigest']
+        matches=digest(input_snapshot(state,product,job['market']))==expected
+        metadata=(job.get('returnedPolishRework') or {}).get('metadataReconciliation')
+        if not matches and metadata and job['returnedPolishRework'].get('phase')=='completed':
+            proof=__import__('listing_returned_polish_rework').metadata_proof(job,state)
+            matches=proof['modelFactContextSha256']==metadata['modelFactContextSha256']
+            if matches:job['returnedPolishRework']['metadataReconciliationAtApply']=proof
     except ValueError:
         product=None;matches=False
     if not matches:
@@ -236,16 +260,36 @@ def recover(conn,job):
         return
     result=load_result_receipt(job)
     if result is not None:
-        if isinstance(job.get('exhaustedContinuation'),dict):
-            job['exhaustedContinuation'].update(phase='completed',reconciledFromResultReceiptAt=stamp())
+        extra=job.get('targetAfterAudit') or {}
+        extra=extra.get('requestedRewrite') or extra
+        extra=extra.get('scopeExpansion') or extra
+        extra=extra.get('singleRemaining') or extra
+        extra=extra.get('preparedReview') or extra
+        extra=extra.get('constraintCorrection') or extra
+        extra=extra.get('shortBulletReview') or extra
+        if (extra.get('editorialRevision') or extra.get('rewriteRequest')) and extra.get('phase')=='review_returned':
+            extra.update(phase='completed',reconciledFromResultReceiptAt=stamp())
+        elif isinstance(job.get('exhaustedContinuation'),dict) and not (extra.get('editorialRevision') or extra.get('rewriteRequest')):
+            __import__('listing_authorized_repairs').current(job).update(phase='completed',reconciledFromResultReceiptAt=stamp())
         job.update(status='ready',result=result,responseReceipt=result.get('responseReceipt'),
             stage='已找回完成稿',message='已从持久回执找回完成稿')
         safe_apply_result(conn,job)
     elif job['status'] in ('queued','running'):
+        if job.get('authorizedRepairRounds'):
+            job['authorizedRepairRounds'][-1].update(phase='interrupted_unknown',interruptedAt=stamp())
         if isinstance(job.get('reviewRecovery'),dict):
             job['reviewRecovery'].update(phase='interrupted_unknown',interruptedAt=stamp())
-        if isinstance(job.get('exhaustedContinuation'),dict):
-            job['exhaustedContinuation'].update(phase='interrupted_unknown',interruptedAt=stamp())
+        extra=job.get('targetAfterAudit') or {}
+        extra=extra.get('requestedRewrite') or extra
+        extra=extra.get('scopeExpansion') or extra
+        extra=extra.get('singleRemaining') or extra
+        extra=extra.get('preparedReview') or extra
+        extra=extra.get('constraintCorrection') or extra
+        extra=extra.get('shortBulletReview') or extra
+        if extra.get('editorialRevision') or extra.get('rewriteRequest'):
+            extra.update(phase='interrupted_unknown',interruptedAt=stamp())
+        elif isinstance(job.get('exhaustedContinuation'),dict):
+            __import__('listing_authorized_repairs').current(job).update(phase='interrupted_unknown',interruptedAt=stamp())
         job.update(status='needs_review',stage='执行中断，结果待核对',
             message='上次生成进程已中断，未自动重复请求模型；请先核对原模型回执')
         revision,state=workspace(conn)
@@ -253,10 +297,58 @@ def recover(conn,job):
         save(conn,job)
 
 
+def verified_source_correction(job, state):
+    """Allow a new draft only after a completed attempt's actual claim was corrected."""
+    if job['status'] != 'needs_review' or job.get('result') or result_path(job).exists() or job['id'] in ACTIVE:
+        raise ValueError('原文案仍在运行、结果未知或已有完成稿')
+    stage = job.get('targetAfterAudit') or job.get('exhaustedContinuation') or {}
+    if (stage.get('phase') != 'failed_checks' or stage.get('pendingOperations')
+            or [row.get('operation') for row in stage.get('stageResponses', [])] != ['repair', 'review']):
+        raise ValueError('原文案修订与独立复审必须已完整返回')
+    lineage = {'jobId':job['id'], 'owner':job['owner'], 'productId':job['productId'], 'inputDigest':job['inputDigest']}
+    for step in stage['stageResponses']:
+        receipt_id = step.get('receiptId', '')
+        if not re.fullmatch('[a-f0-9]{32}', receipt_id):
+            raise ValueError('原文案回执编号无效')
+        receipt = (DB.parent/'listing-responses'/(receipt_id+'.json')).read_bytes()
+        returned = json.loads(receipt)
+        if (hashlib.sha256(receipt).hexdigest() != step.get('sha256') or returned.get('market') != job['market']
+                or any(returned.get('listingTask', {}).get(key) != value for key, value in lineage.items())
+                or returned['response']['choices'][0].get('finish_reason') != 'stop'):
+            raise ValueError('原文案阶段内容、身份或完整返回记录不符')
+    original = job['inputSnapshot']
+    current = input_snapshot(state, product_for(state, job['productId']), job['market'])
+    prior, updated = original['product'], current['product']
+    if (updated.get('sourceFactCorrections') or {}).get('garmentMeasurements'):
+        return __import__('listing_measurement_source_correction').verify(job, state, __import__(__name__))
+    correction = (updated.get('sourceFactCorrections') or {}).get('pockets') or {}
+    indices = correction.get('sourceImageIndices')
+    if (correction.get('verified') is not False or not correction.get('basis')
+            or not prior.get('sourceUrl') or correction.get('sourceUrl') != prior['sourceUrl']
+            or not isinstance(indices, list) or len(indices) < 2
+            or not all(type(index) is int and index >= 0 for index in indices) or len(set(indices)) != len(indices)
+            or not re.search(r'\bpockets?\b', prior.get('features', ''), re.I)
+            or re.search(r'\bpockets?\b', updated.get('features', ''), re.I)
+            or not updated.get('features') or 'pocket' not in updated.get('copyNotes', '').casefold()):
+        raise ValueError('缺少同一货源已有口袋描述纠正证据')
+    allowable = {'features', 'copyNotes', 'sourceFactCorrections', 'competitorResearch'}
+    stable = lambda product: {key: value for key, value in product.items() if key not in allowable}
+    if stable(prior) != stable(updated) or original.get('copy') != current.get('copy') or original.get('review') != current.get('review'):
+        raise ValueError('原商品、草稿或审校另有变化，不启动新文案')
+    sources = updated.get('selectionHandoff', {}).get('bundle', {}).get('sourceEvidence', {}).get('observations', {}).get('savedImages', [])
+    supporting = {index for index, source in enumerate(sources) if isinstance(source, dict) and source.get('path') and Path(source['path']).is_file()}
+    if not set(indices) <= supporting:
+        raise ValueError('实际同货源的纠正照片不可核实')
+    return {'previousJobId':job['id'], 'originalInputDigest':job['inputDigest'], 'basis':copy.deepcopy(correction)}
+
+
 def start(owner,data):
     account(owner)
-    if not isinstance(data,dict) or set(data)-{'productId','market','requestId','expectedRevision'}:
+    if not isinstance(data,dict) or set(data)-{'productId','market','requestId','expectedRevision','sourceCorrectionOf'}:
         raise ValueError('文案任务参数无效')
+    superseded = data.get('sourceCorrectionOf')
+    if superseded is not None and (not isinstance(superseded, str) or not re.fullmatch('[a-f0-9]{32}', superseded)):
+        raise ValueError('缺少原事实不符的文案任务编号')
     if 'expectedRevision' in data and (type(data['expectedRevision']) is not int or data['expectedRevision']<0):
         raise ValueError('工作空间版本须为非负整数')
     pid=data.get('productId');market=data.get('market')
@@ -275,15 +367,23 @@ def start(owner,data):
             return public(job,include_result=True,reused=True)
         existing=conn.execute('SELECT body FROM listing_generation_jobs WHERE owner=? AND product_id=? AND market=? '
             "AND status IN ('queued','running','ready','needs_review') ORDER BY created DESC,id DESC LIMIT 1",(owner,pid,market)).fetchone()
+        prior = None
         if existing:
             job=json.loads(existing['body']);recover(conn,job)
-            return public(job,include_result=True,reused=True)
+            if superseded is None:
+                return public(job,include_result=True,reused=True)
+            if job['id'] != superseded:
+                raise ValueError('原需纠正的文案已经变化')
+            prior = job
+        elif superseded is not None:
+            raise ValueError('当前商品没有对应的待复审原文案')
         revision,state=workspace(conn)
         if data.get('expectedRevision') is not None and data['expectedRevision']!=revision:
             raise ValueError('工作空间版本已变化，请保存并刷新当前资料后再生成')
         product=product_for(state,pid)
+        correction = verified_source_correction(prior,state) if prior else None
         previous=(product.get('listingGeneration') or {}).get(market) or {}
-        if previous.get('status')=='uncertain':
+        if previous.get('status')=='uncertain' and (not correction or previous.get('jobId') != correction['previousJobId']):
             raise ValueError('上次文案生成结果未知，请先核对原模型回执，不能重复付费生成')
         if not product.get('name') or not any(isinstance(product.get(k),str) and product[k].strip()
                 for k in ('material','dimensions','features','style')):
@@ -298,6 +398,10 @@ def start(owner,data):
             'stage':'已排队，关闭页面后继续','message':'文案任务已保存，关闭页面后仍会继续',
             'createdAt':time.time(),'updatedAt':time.time(),'requestId':request,'runOwner':RUNTIME,
             'inputDigest':digest(snapshot),'inputSnapshot':snapshot,'sourceRevision':revision}
+        if correction:
+            job['sourceFactCorrection']=correction
+            prior.update(status='superseded',supersededBy=job['id'],supersededAt=stamp())
+            save(conn,prior)
         conn.execute('INSERT INTO listing_generation_jobs VALUES(?,?,?,?,?,?,?,?,?)',
             (job['id'],owner,pid,market,job['status'],job['createdAt'],job['updatedAt'],request,json.dumps(job,ensure_ascii=False)))
         write_outcome(conn,state,revision,job,initial=True)
@@ -590,6 +694,25 @@ def continue_returned_review(owner,data):
     return public(job,reused=False)
 
 
+def exhausted_stage_identity(job,ref,index):
+    expected={'jobId':job['id'],'owner':job['owner'],'productId':job['productId'],'inputDigest':job['inputDigest']}
+    recovery=job.get('formatRecovery')
+    if not recovery:return expected
+    if (not isinstance(recovery,dict) or recovery.get('scope') not in ('continue_returned_draft_after_package_evidence','continue_returned_unknown_quantity_format')
+            or digest(recovery.get('originalInputSnapshot'))!=recovery.get('originalInputDigest')
+            or not re.fullmatch('[a-f0-9]{32}',str(recovery.get('id','')))):
+        raise ValueError('包装格式接续原始资料链无效')
+    if recovery['scope']=='continue_returned_unknown_quantity_format' and (
+            not recovery.get('unknownQuantityNormalization') or recovery['originalInputDigest']!=job['inputDigest']):
+        raise ValueError('未知数量接续不可改变原资料摘要')
+    if index<2:
+        stage='initial'if index==0 else'polish'
+        if ref!=recovery.get('receipts',{}).get(stage):raise ValueError('原初稿/润色回执与包装格式接续不一致')
+        expected['inputDigest']=recovery['originalInputDigest']
+    else:expected['formatRecoveryId']=recovery['id']
+    return expected
+
+
 def exhausted_receipt_bundle(job, refs, *, target_bullets=None):
     """Strict new scope: nine complete task-bound responses, never a legacy fallback."""
     if not isinstance(refs, list) or len(refs) != 9:
@@ -598,7 +721,8 @@ def exhausted_receipt_bundle(job, refs, *, target_bullets=None):
     identity = {'jobId':job['id'], 'owner':job['owner'], 'productId':job['productId'],
                 'inputDigest':job['inputDigest']}
     records, times, ids = [], [], set()
-    for ref in refs:
+    for index,ref in enumerate(refs):
+        expected_identity=exhausted_stage_identity(job,ref,index)
         if (not isinstance(ref, dict) or set(ref) != {'id', 'sha256'}
                 or not re.fullmatch(r'[a-f0-9]{32}', str(ref.get('id', '')))
                 or not re.fullmatch(r'[a-f0-9]{64}', str(ref.get('sha256', '')))
@@ -618,7 +742,7 @@ def exhausted_receipt_bundle(job, refs, *, target_bullets=None):
             choice = record['response']['choices'][0]
             lineage = record.get('listingTask') or {}
             if (record.get('market') != job['market'] or choice.get('finish_reason') != 'stop'
-                    or any(lineage.get(key) != value for key,value in identity.items())
+                    or any(lineage.get(key) != value for key,value in expected_identity.items())
                     or lineage.get('exhaustedContinuationId') or lineage.get('reviewRecoveryId')):
                 raise ValueError()
             provider.response_json(record['response'])
@@ -642,7 +766,7 @@ def exhausted_receipt_bundle(job, refs, *, target_bullets=None):
         raise ValueError('原九份回执模型身份不一致')
     # Another returned stage from this exact original job invalidates the start
     # point. Existing responses from THIS continuation are separately accounted.
-    allowed_new = {row['receiptId'] for row in continuation.get('stageResponses', [])}
+    allowed_new = {row['receiptId'] for scope in [continuation]+job.get('authorizedRepairRounds',[]) for row in scope.get('stageResponses', [])}
     for path in folder.glob('*.json'):
         if path.stem in ids or path.stem in allowed_new:
             continue
@@ -652,7 +776,17 @@ def exhausted_receipt_bundle(job, refs, *, target_bullets=None):
             continue
         if (other.get('listingTask') or {}).get('jobId') == job['id']:
             raise ValueError('原任务存在未纳入冻结的后续模型回执，不能从旧阶段重放')
-    frozen = provider.reconstruct_exhausted_listing(job['inputSnapshot']['product'], job['market'], records,
+    replay_records = records
+    recovery = job.get('formatRecovery') or {}
+    if recovery.get('scope') == 'continue_returned_unknown_quantity_format':
+        replay_records = copy.deepcopy(records)
+        normalizer = __import__('listing_unknown_quantity_format')
+        for index,stage in enumerate(('initial','polish')):
+            derived,proof = normalizer.normalized(records[index],job['inputSnapshot']['product'].get('packageContents'),job['market'])
+            if proof != recovery['unknownQuantityNormalization'].get(stage):
+                raise ValueError('原未知数量格式规范化证明变化，不能重建')
+            replay_records[index]['response'] = derived
+    frozen = provider.reconstruct_exhausted_listing(job['inputSnapshot']['product'], job['market'], replay_records,
                                                    target_bullets=target_bullets)
     if frozen['lastIssues'][0]['reason'] not in original_error:
         raise ValueError('末次有效问题与原失败错误不一致')
@@ -660,6 +794,18 @@ def exhausted_receipt_bundle(job, refs, *, target_bullets=None):
 
 
 def continue_exhausted_review(owner, data):
+    if isinstance(data,dict)and data.get('sourceFactsReconciliation')is True:
+        return __import__('listing_supplier_scope_continuation').start(owner,data,__import__(__name__))
+    if isinstance(data,dict) and data.get('repairUntilPassed') is True:
+        return __import__('listing_authorized_repairs').start(owner,data,__import__(__name__))
+    if isinstance(data,dict) and data.get('preparedShortReview') is True:
+        return __import__('listing_prepared_short_review').start(owner,data,__import__(__name__))
+    if isinstance(data,dict) and 'requestedRewrite' in data:
+        return __import__('listing_target_after_audit').requested_rewrite(owner,data,__import__(__name__))
+    if isinstance(data,dict) and (data.get('targetAfterAudit') is True or 'editorialRevision' in data):
+        return __import__('listing_target_after_audit').start(owner,data,__import__(__name__))
+    if isinstance(data,dict)and data.get('reviewOnly')is True:
+        return __import__('listing_measurement_audit').start(owner,data,__import__(__name__))
     account(owner)
     required = {'id', 'requestId', 'inputDigest', 'receipts', 'bulletsSha256', 'targetBullets'}
     if (not isinstance(data, dict) or set(data) != required
@@ -718,12 +864,17 @@ def execute_exhausted_review(owner, jid):
     try:
         with LOCK, database() as conn:
             conn.execute('BEGIN IMMEDIATE');job = owned(conn, owner, jid)
-            continuation = job.get('exhaustedContinuation') or {}
+            continuation = __import__('listing_authorized_repairs').current(job)
             if (job['status'] != 'queued' or job.get('runOwner') != RUNTIME
                     or continuation.get('phase') != 'queued' or continuation.get('intents')):
                 return
-            records, rebuilt, _ = exhausted_receipt_bundle(job, continuation['receipts'],
-                                      target_bullets=continuation['limits']['targetBullets'])
+            if continuation.get('authorizedRepairRound'):
+                rebuilt,records,_,_,_ = __import__('listing_authorized_repairs').replay(job,__import__(__name__),stop_before=continuation['id'])
+            else:
+                records, rebuilt, _ = exhausted_receipt_bundle(job, continuation['receipts'],
+                                          target_bullets=continuation['limits']['targetBullets'])
+                if continuation.get('preparedProposal'):
+                    rebuilt = __import__('listing_prepared_short_review').prepare(rebuilt,continuation['preparedProposal'],provider,records)
             if digest(rebuilt) != continuation['frozenSha256']:
                 raise ValueError('原稿严格重建或写作规则变化，未调用模型')
             continuation.update(phase='starting', startedAt=stamp())
@@ -734,7 +885,7 @@ def execute_exhausted_review(owner, jid):
         def checkpoint(phase, details):
             with LOCK, database() as conn:
                 conn.execute('BEGIN IMMEDIATE');current = owned(conn, owner, jid)
-                scope = current['exhaustedContinuation']
+                scope = __import__('listing_authorized_repairs').current(current)
                 if (scope['id'] != continuation_id or current['status'] != 'running'
                         or current.get('runOwner') != RUNTIME):
                     raise ValueError('原接续执行身份变化，停止外部请求')
@@ -743,24 +894,42 @@ def execute_exhausted_review(owner, jid):
                     raise ValueError('原资料、文案或锁定在接续中变化，未继续提交')
                 if provider.exhausted_model_identity(provider.text_settings()) != scope['modelIdentity']:
                     raise ValueError('原接续模型或凭据身份变化，未继续提交')
-                for ref in scope['receipts']:
+                for ref in scope['receipts'] + scope.get('priorReceiptRefs',[]):
                     path = DB.parent / 'listing-responses' / (ref['id'] + '.json')
                     if hashlib.sha256(path.read_bytes()).hexdigest() != ref['sha256']:
                         raise ValueError('原九份回执在接续中变化，未继续提交')
-                operation, event = phase.split('_', 1)
-                if operation not in ('repair', 'review') or event not in ('intent', 'returned'):
+                operation, event = phase.rsplit('_', 1)
+                prepared = bool(scope.get('preparedProposal'))
+                formatting = prepared or bool(scope.get('authorizedRepairRound'))
+                if formatting and operation in ('format_fields','format_terms'):
+                    if scope['phase'] != 'format_intent':
+                        raise ValueError('原格式调用阶段不符')
+                    if event == 'intent' and operation not in scope['intents']:
+                        scope['intents'][operation] = {'at':stamp(), **copy.deepcopy(details)}
+                    elif event == 'returned' and any(row['operation']==operation and row['receiptId']==details.get('receiptId') for row in scope['stageResponses']):
+                        pass
+                    else:
+                        raise ValueError('原格式调用已提交或未知，不可重发')
+                    save(conn,current)
+                    return
+                if operation not in (('review','format') if prepared else ('repair','review','format') if formatting else ('repair','review')) or event not in ('intent', 'returned'):
                     raise ValueError('接续检查点无效')
                 expected = {'repair_intent':'starting', 'repair_returned':'repair_intent',
                             'review_intent':'repair_returned', 'review_returned':'review_intent'}
+                if formatting:
+                    expected.update(format_intent='review_returned',format_returned='format_intent')
+                if prepared:
+                    expected['review_intent']='starting'
                 if scope['phase'] != expected[phase]:
                     raise ValueError('接续阶段已经执行或未知，禁止重放')
                 if event == 'intent':
                     if operation in scope['intents'] or details.get('modelIdentity') != scope['modelIdentity']:
                         raise ValueError('同一次接续请求已有意图，不重新提交')
-                    scope['intents'][operation] = {'at':stamp(), **copy.deepcopy(details)}
+                    if operation != 'format':
+                        scope['intents'][operation] = {'at':stamp(), **copy.deepcopy(details)}
                 else:
                     returned = [row for row in scope['stageResponses'] if row['operation'] == operation]
-                    if len(returned) != 1 or returned[0]['receiptId'] != details.get('receiptId'):
+                    if operation != 'format' and (len(returned) != 1 or returned[0]['receiptId'] != details.get('receiptId')):
                         raise ValueError('模型完整返回尚未持久核对，不继续下一阶段')
                 scope['phase'] = phase
                 scope['history'].append({'phase':phase, 'at':stamp(), 'details':copy.deepcopy(details)})
@@ -772,11 +941,13 @@ def execute_exhausted_review(owner, jid):
             operation = purpose_to_operation.get(record.get('purpose'))
             with LOCK, database() as conn:
                 conn.execute('BEGIN IMMEDIATE');current = owned(conn, owner, jid)
-                scope = current['exhaustedContinuation'];lineage = record.get('listingTask') or {}
+                scope = __import__('listing_authorized_repairs').current(current);lineage = record.get('listingTask') or {}
+                if (scope.get('preparedProposal') or scope.get('authorizedRepairRound')) and scope['phase'] == 'format_intent' and record.get('purpose') in ('listing_original_format_fields','listing_original_format_terms'):
+                    operation = record['purpose'].removeprefix('listing_original_')
                 expected = {'jobId':jid, 'owner':owner, 'productId':current['productId'],
                             'inputDigest':current['inputDigest'], 'exhaustedContinuationId':continuation_id}
                 if (not operation or scope['id'] != continuation_id or operation not in scope['intents']
-                        or scope['phase'] != operation + '_intent'
+                        or scope['phase'] != ('format_intent' if operation in ('format_fields','format_terms') else operation + '_intent')
                         or any(lineage.get(key) != value for key,value in expected.items())
                         or any(row['operation'] == operation for row in scope['stageResponses'])):
                     raise ValueError('接续模型响应身份或一次调用范围不符')
@@ -800,7 +971,7 @@ def execute_exhausted_review(owner, jid):
             conn.execute('BEGIN IMMEDIATE');current = owned(conn, owner, jid)
             if current['status'] == 'applied':
                 return
-            current['exhaustedContinuation'].update(phase='completed', completedAt=stamp())
+            __import__('listing_authorized_repairs').current(current).update(phase='completed', completedAt=stamp())
             current.update(status='ready', result=result, responseReceipt=result.get('responseReceipt'),
                            stage='原稿接续完成，核对替换条件', message='完成稿已保存，按原输入和锁定条件应用')
             safe_apply_result(conn, current)
@@ -809,7 +980,7 @@ def execute_exhausted_review(owner, jid):
             conn.execute('BEGIN IMMEDIATE');current = owned(conn, owner, jid)
             if current['status'] == 'applied':
                 return
-            scope = current.get('exhaustedContinuation')
+            scope = __import__('listing_authorized_repairs').current(current)
             if isinstance(scope, dict):
                 returned = {row['operation'] for row in scope.get('stageResponses', [])}
                 pending = [operation for operation in scope.get('intents', {}) if operation not in returned]

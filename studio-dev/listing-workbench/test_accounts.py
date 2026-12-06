@@ -137,7 +137,7 @@ class AccountTests(unittest.TestCase):
         self.assertIn(b'1688-search.js',archive.read('extension/popup.html'))
         for icon in manifest['icons'].values(): self.assertIn('extension/'+icon,archive.namelist())
         self.assertEqual(len(archive.namelist()),11)
-        self.assertIn(b'http://127.0.0.1:18765',archive.read('extension/popup.js'))
+        self.assertIn(b'https://203.0.113.10',archive.read('extension/popup.js'))
         self.assertIn(b'copyAmazonReferenceToClipboard',archive.read('extension/popup.js'))
         self.assertIn(b'id="imageSearch"',archive.read('extension/popup.html'))
         self.assertIn(b'linkedAsin',archive.read('extension/popup.js'))
@@ -192,19 +192,11 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.call('/api/auth/users',{'id':uid,'status':'active'},token)[0],200)
         _,_,h=self.call('/api/auth/login',staff)
         employee=h['Set-Cookie'].split(';')[0].split('=',1)[1]
-        # Staff share the MCP without permission to change/reveal the credential.
-        import sellersprite, secrets_store
-        with patch.object(secrets_store, 'ROOT', Path(self.temp.name)/'shared-credentials'):
-            self.assertEqual(self.call('/api/sellersprite/settings', {'api_key':'shared-test-only'}, token)[0],200)
-            code,config,_=self.call('/api/sellersprite/settings',token=employee)
-            self.assertEqual(code,200);self.assertTrue(config['hasKey']);self.assertTrue(config['shared'])
-            self.assertFalse(config['canManage']);self.assertNotIn('shared-test-only',json.dumps(config))
-            self.assertEqual(self.call('/api/sellersprite/settings', {'clearKey':True}, employee)[0],403)
-            self.assertEqual(self.call('/api/sellersprite/test', {'api_key':'override'}, employee)[0],403)
-            with patch.object(sellersprite,'test_key',return_value={'ok':True}) as tested:
-                self.assertEqual(self.call('/api/sellersprite/test', {}, employee)[0],200)
-                tested.assert_called_once_with({})
-            self.assertEqual(self.call('/api/credentials/reveal',{'service':'sellersprite'},employee,{'Origin':self.base})[0],403)
+        for auth in (token, employee):
+            self.assertEqual(self.call('/api/sellersprite/settings',token=auth)[0],404)
+            self.assertEqual(self.call('/api/sellersprite/settings',{'clearKey':True},auth)[0],404)
+            self.assertEqual(self.call('/api/sellersprite/test',{},auth)[0],404)
+            self.assertEqual(self.call('/api/credentials/reveal',{'service':'sellersprite'},auth,{'Origin':self.base})[0],400)
         for path in ['/api/auth/users']:
             self.assertEqual(self.call(path,{},employee)[0],403)
         self.assertEqual(self.call('/api/auth/users',token=employee)[0],403)

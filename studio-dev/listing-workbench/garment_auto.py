@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 VERSION='auto-cloth-v15-semantic-protection'
+EMPTY_MATERIAL_CORE='原衣料颜色统计缺少有效内部像素，未进行自动色度调整'
 LOCK=threading.RLock()
 _parser=None
 _human_parser=None
@@ -130,6 +131,24 @@ def choose(labels,kind,human=None):
     return mask,('upper','lower','full')[n-1],counts
 
 
+def dress_silhouette_candidate(cloth,human):
+    """Recover a connected dress that the primary parser labels as upper cloth."""
+    import cv2
+    if cloth.shape!=human.shape or np.count_nonzero(cloth==3)>=max(50,cloth.size*.001):return None
+    dress=human==7
+    upper=cloth==1
+    witness=dress&upper
+    if witness.sum()<max(100,cloth.size*.015) or witness.sum()<dress.sum()*.65:return None
+    protected=np.isin(human,(1,2,3,8,9,10,11,12,13,14,15,16,17))
+    proposal=(upper|np.isin(human,(5,7)))&~protected
+    number,parts,stats,_=cv2.connectedComponentsWithStats(proposal.astype('uint8'),connectivity=8)
+    votes=np.bincount(parts[witness],minlength=number)
+    votes[0]=0
+    largest=int(votes.argmax())
+    if not largest or votes[largest]<witness.sum()*.9 or not .05<=stats[largest,cv2.CC_STAT_AREA]/cloth.size<=.95:return None
+    return parts==largest
+
+
 def model_prompts(mask,labels,source=None):
     """Seed disconnected cloth and diverse excluded regions from semantic labels."""
     import cv2
@@ -172,9 +191,12 @@ def model_prompts(mask,labels,source=None):
 def fabric_distance(source,semantic):
     """Learn the garment's interior shades, excluding narrow semantic islands."""
     import cv2
+    if semantic.shape!=(source.height,source.width) or not semantic.any():
+        raise ValueError(EMPTY_MATERIAL_CORE)
     rgb=np.asarray(source.convert('RGB'))
     depth=cv2.distanceTransform(semantic.astype('uint8'),cv2.DIST_L2,5)
     core=depth>depth.max()*.4
+    if not core.any():raise ValueError(EMPTY_MATERIAL_CORE)
     lab=cv2.cvtColor(rgb.astype('float32')/255,cv2.COLOR_RGB2LAB)
     samples=lab[core];samples=samples[::max(1,len(samples)//2500)]
     cv2.setRNGSeed(0)

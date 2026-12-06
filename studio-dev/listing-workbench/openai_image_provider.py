@@ -141,7 +141,8 @@ def specification(data):
     c = public()
     if data.get('model') not in c['models']:
         raise ValueError('所选模型不属于当前 OpenAI 兼容接口配置')
-    aplus=data.get('deliveryCanvas')=='1464x600' and data.get('size')=='16:9'
+    from aplus_templates import provider_canvas
+    aplus=provider_canvas(data.get('deliveryCanvas')) if data.get('size')=='16:9' else None
     codex_gallery=c['baseUrl']==CODEX_TOOLS_BASE and data.get('size')=='1:1'
     if (aplus or codex_gallery) and c['protocol']=='edits' and data.get('references')==[]:
         c={**c,'protocol':'generations'}
@@ -149,7 +150,7 @@ def specification(data):
         if aplus:
             # The A+ workflow performs its own cover crop and quality checks.
             return {**c,'providerEndpoint':validate_base(c['baseUrl']),
-                    'canvas':'1464x600','outputSize':None}
+                    'canvas':aplus,'outputSize':None}
         if data.get('size', '1:1') != '1:1':
             raise ValueError('当前 Codex Tools 出图尺寸为1600×1600，请选择1:1比例')
         pixels = c['outputSize']
@@ -249,17 +250,17 @@ def parse_result(payload, output_size=None):
             'assets':[asset], 'usage':payload.get('usage')}
 
 
-def wide_reference(ref):
+def wide_reference(ref, size=(1464,600)):
     """Keep source pixels in a wide carrier so edits do not inherit a portrait canvas."""
     from PIL import Image, ImageOps
     raw=base64.b64decode(ref.split(',',1)[1],validate=True)
     with Image.open(io.BytesIO(raw)) as source:
         source=ImageOps.exif_transpose(source).convert('RGB')
-        if abs(source.width/source.height-1464/600)<0.03:
+        if abs(source.width/source.height-size[0]/size[1])<0.03:
             return ref
-        fitted=ImageOps.contain(source,(1464,600),Image.Resampling.LANCZOS)
-        carrier=Image.new('RGB',(1464,600),'#F3F0EA')
-        carrier.paste(fitted,((1464-fitted.width)//2,(600-fitted.height)//2))
+        fitted=ImageOps.contain(source,size,Image.Resampling.LANCZOS)
+        carrier=Image.new('RGB',size,'#F3F0EA')
+        carrier.paste(fitted,((size[0]-fitted.width)//2,(size[1]-fitted.height)//2))
         output=io.BytesIO()
         carrier.save(output,'PNG')
     return 'data:image/png;base64,'+base64.b64encode(output.getvalue()).decode('ascii')
@@ -267,8 +268,11 @@ def wide_reference(ref):
 
 def submit(data, refs, spec, on_response=None, api_key=None):
     root, model = spec['providerEndpoint'], data['model']
-    if data.get('deliveryCanvas')=='1464x600':
-        refs=[wide_reference(ref) for ref in refs]
+    from aplus_templates import provider_canvas
+    carrier=provider_canvas(data.get('deliveryCanvas'))
+    if carrier:
+        size=tuple(map(int,carrier.split('x')))
+        refs=[wide_reference(ref,size) for ref in refs]
     submitted_hashes=[hashlib.sha256(base64.b64decode(ref.split(',',1)[1],validate=True)).hexdigest()
                       for ref in refs] if spec['protocol']=='edits' else []
     if spec['protocol'] == 'edits':

@@ -9,6 +9,7 @@ import listing_jobs as jobs
 import provider
 
 ERROR = '包装数量缺少依据，产品描述应使用无数量包装行'
+COMPONENT_TOTAL_ERROR = '产品描述的包装行与已有数量资料不符'
 
 
 def bundle(job, refs):
@@ -58,27 +59,46 @@ def amended_snapshot(job, state):
     snapshot = jobs.input_snapshot(state, product, job['market'])
     evidence = product.get('packageContentsEvidence')
     supplier = (product.get('sourceImport') or {}).get('supplier') or {}
-    if (provider.confirmed_package_quantity(product.get('packageContents')) != 1
-            or not isinstance(evidence, dict) or evidence.get('source') != 'supplier_page'
-            or evidence.get('sourceUrl') != supplier.get('url') or not supplier.get('url')
-            or evidence.get('quantity') != 1 or evidence.get('raw') != '组合形式: 单件'
-            or not evidence.get('observedAt')):
-        raise ValueError('缺少同货源单件包装的明确证据')
     original = job['inputSnapshot']
+    if (not isinstance(evidence, dict) or evidence.get('sourceUrl') != supplier.get('url')
+            or not supplier.get('url') or not evidence.get('observedAt')):
+        raise ValueError('缺少同货源包装内容的明确证据')
+    current_contents = product.get('packageContents')
+    original_contents = original['product'].get('packageContents')
+    if job.get('error') == COMPONENT_TOTAL_ERROR:
+        parts = [part.strip() for part in (original_contents or '').split('+')]
+        bundle = product.get('selectionHandoff', {}).get('bundle', {})
+        quote = bundle.get('procurementQuote') or {}
+        if (len(parts) != 2 or any(provider.confirmed_package_quantity(part) != 1 for part in parts)
+                or evidence.get('source') != 'supplier_package_components' or evidence.get('quantity') != 2
+                or evidence.get('components') != parts or current_contents != '2 件（' + ' + '.join(parts) + '）'
+                or not evidence.get('raw') or evidence['raw'] not in quote.get('conditions', '')
+                or quote.get('orderSubmitted') is not False or quote.get('capturedAt') != evidence['observedAt']):
+            raise ValueError('分件包装未核实同一供应商的两件内容，不能改总数')
+    elif (provider.confirmed_package_quantity(current_contents) != 1 or evidence.get('source') != 'supplier_page'
+            or evidence.get('quantity') != 1 or evidence.get('raw') != '组合形式: 单件'
+            or provider.confirmed_package_quantity(original_contents) is not None):
+        raise ValueError('缺少同货源单件包装的明确证据')
     base = copy.deepcopy(snapshot)
     for field in ('packageContents', 'packageContentsEvidence'):
         if field in original['product']:
             base['product'][field] = copy.deepcopy(original['product'][field])
         else:
             base['product'].pop(field, None)
-    if base != original or provider.confirmed_package_quantity(original['product'].get('packageContents')) is not None:
+    if base != original:
         raise ValueError('除已核实包装内容外，原产品、文案或锁已变化')
     return snapshot
 
 
 def start(owner, data):
+    if isinstance(data,dict) and 'reconcileBrandQuestionnaire' in data:
+        return __import__('listing_brand_flag_reconcile').start(owner,data)
+    if isinstance(data,dict) and 'returnedPolishRework' in data:
+        return __import__('listing_returned_polish_rework').start(owner,data)
     jobs.account(owner)
-    if (not isinstance(data, dict) or set(data) != {'id', 'requestId', 'receipts'}
+    unknown = isinstance(data,dict) and data.get('normalizeUnverifiedQuantity') is True
+    expected = {'id','requestId','receipts'} | ({'normalizeUnverifiedQuantity'} if unknown else set())
+    if (not isinstance(data, dict) or set(data) != expected
             or not re.fullmatch(r'[A-Za-z0-9_-]{8,100}', str(data['requestId']))):
         raise ValueError('原稿格式接续参数无效')
     with jobs.LOCK, jobs.database() as conn:
@@ -86,21 +106,35 @@ def start(owner, data):
         job = jobs.owned(conn, owner, data['id'])
         prior = job.get('formatRecovery')
         if prior:
-            if prior.get('requestId') != data['requestId'] or prior.get('receipts') != data['receipts']:
+            if (prior.get('requestId') != data['requestId'] or prior.get('receipts') != data['receipts']
+                    or bool(prior.get('unknownQuantityNormalization')) != unknown):
                 raise ValueError('原格式接续已经存在，先查询原任务')
             return jobs.public(job, include_result=True, reused=True)
-        if (job['status'] != 'needs_review' or job.get('error') != ERROR
+        if (job['status'] != 'needs_review' or job.get('error') not in (ERROR, COMPONENT_TOTAL_ERROR)
                 or job.get('result') or job['id'] in jobs.ACTIVE):
-            raise ValueError('不是已核实的单件包装格式失败，不能接续')
-        bundle(job, data['receipts'])
+            raise ValueError('不是已核实的包装格式失败，不能接续')
+        records = bundle(job, data['receipts'])
         revision, state = jobs.workspace(conn)
-        snapshot = amended_snapshot(job, state)
+        normalization = None
+        if unknown:
+            if job['error'] != ERROR:
+                raise ValueError('不是未知包装数量格式失败')
+            snapshot, normalization = __import__('listing_unknown_quantity_format').prepare(job,state,records,jobs)
+        else:
+            snapshot = amended_snapshot(job, state)
+        if job['error'] == COMPONENT_TOTAL_ERROR:
+            for record in records.values():
+                description = provider.response_json(record['response']).get('description', '')
+                provider.format_listing_description(description, snapshot['product']['packageContents'], job['market'])
         recovery = {'id': uuid.uuid4().hex, 'requestId': data['requestId'],
             'scope': 'continue_returned_draft_after_package_evidence', 'phase': 'queued',
             'originalError': job['error'], 'receipts': copy.deepcopy(data['receipts']),
             'originalInputSnapshot': copy.deepcopy(job['inputSnapshot']),
             'originalInputDigest': job['inputDigest'], 'authorizedAt': jobs.stamp(),
             'modelIdentity': provider.exhausted_model_identity(provider.text_settings()), 'stageResponses': []}
+        if unknown:
+            recovery.update(scope=__import__('listing_unknown_quantity_format').SCOPE,
+                            unknownQuantityNormalization=normalization)
         job.update(formatRecovery=recovery, inputSnapshot=snapshot, inputDigest=jobs.digest(snapshot),
             status='queued', runOwner=jobs.RUNTIME, stage='原稿格式接续已排队',
             message='复用原初稿和润色稿，继续未提交的审校')
@@ -140,12 +174,23 @@ def execute(owner, jid):
                 jobs.save(conn, current)
         identity = {'jobId': jid, 'owner': owner, 'productId': job['productId'],
                     'inputDigest': job['inputDigest'], 'formatRecoveryId': scope['id']}
+        initial_raw=records['initial']['response'];polished_raw=records['polish']['response']
+        if scope.get('unknownQuantityNormalization'):
+            helper=__import__('listing_unknown_quantity_format')
+            for stage in ('initial','polish'):
+                derived,proof=helper.normalized(records[stage],job['inputSnapshot']['product'].get('packageContents'),job['market'])
+                if proof!=scope['unknownQuantityNormalization'][stage]:
+                    raise ValueError('原数量格式派生证明变化')
+                if stage=='initial':initial_raw=derived
+                else:polished_raw=derived
         with provider.listing_response_scope(identity, saved):
             result = provider.resume_listing_format(copy.deepcopy(job['inputSnapshot']['product']), job['market'],
-                initial_raw=records['initial']['response'], polished_raw=records['polish']['response'],
+                initial_raw=initial_raw, polished_raw=polished_raw,
                 receipt_id=scope['receipts']['initial']['id'])
         result['copy']['generationEngine']['formatRecovery'] = {'id': scope['id'],
             'initialReceipt': scope['receipts']['initial']['id'], 'polishReceipt': scope['receipts']['polish']['id']}
+        if scope.get('unknownQuantityNormalization'):
+            result['copy']['generationEngine']['formatRecovery']['unknownQuantityNormalization']=copy.deepcopy(scope['unknownQuantityNormalization'])
         jobs.save_result_receipt(job, result)
         with jobs.LOCK, jobs.database() as conn:
             conn.execute('BEGIN IMMEDIATE')

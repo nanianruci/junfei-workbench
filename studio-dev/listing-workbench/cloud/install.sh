@@ -45,7 +45,7 @@ install -d -m 755 /var/www/html/.well-known/acme-challenge
 cat > /etc/nginx/sites-available/junfei <<'NGINX'
 server {
     listen 80 default_server;
-    server_name 101.32.128.180;
+    server_name 203.0.113.10;
     location /.well-known/acme-challenge/ { root /var/www/html; }
     location / { return 503; }
 }

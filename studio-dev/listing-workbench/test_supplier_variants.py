@@ -108,5 +108,89 @@ class SupplierVariantTests(unittest.TestCase):
                 self.assertFalse(v.inspect(self.product)['ok'])
 
 
+class ProductionSupplierVariantTests(unittest.TestCase):
+    def setUp(self):
+        source = 'https://detail.1688.com/offer/123.html'
+        observed_at = '2026-12-03T09:00:00+08:00'
+        observations = [
+            {'color': 'Blue', 'size': 'M', 'stock': 4, 'unitPriceCny': '15.40'},
+            {'color': 'Blue', 'size': 'L', 'stock': 8, 'unitPriceCny': '15.40'},
+            {'color': 'Brown', 'size': 'L', 'stock': 0},
+        ]
+        self.product = {'id': 'p1', 'sku': 'P', 'sourceUrl': source, 'selectionHandoff': {'schemaVersion': 1},
+                        'sourceImport': {'supplier': {'url': source}, 'amazon': {'variants': [
+                            {'sku': 'P-original', 'asin': 'A1', 'color_name': 'Blue', 'size_name': 'Medium'},
+                        ]}}, 'supplierVariantCoverage': {'productId': 'p1', 'sourceUrl': source,
+                            'checkedAt': observed_at, 'evidence': 'Saved original supplier page',
+                            'supplierObservedColors': ['Blue', 'Brown'], 'supplierObservedSizes': ['M', 'L'],
+                            'supplierObservedVariants': observations},
+                        'supplierAvailabilityEvidence': {'sourceUrl': source, 'observedAt': observed_at,
+                            'rawFile': 'original-observation.json', 'combinationCount': 2, 'colourCount': 2}}
+
+    def test_sample_does_not_hide_other_recorded_available_combinations(self):
+        before = copy.deepcopy(self.product)
+        report = v.production_readiness(self.product)
+        self.assertFalse(report['ready'])
+        self.assertEqual(report['missing'], [{'color': 'Blue', 'size': 'L'}])
+        self.assertEqual(report['excluded'], [{'color': 'Brown', 'size': 'L', 'reason': '原货源售罄'}])
+        self.assertEqual(self.product, before)
+
+    def test_sparse_combos_pass_with_original_child_and_new_seller_sku_only(self):
+        amazon = self.product['sourceImport']['amazon']
+        amazon['variants'].append({'sku': 'P-BLUE-L', 'asin': '', 'color_name': 'Blue', 'size_name': 'L'})
+        report = v.production_readiness(self.product)
+        self.assertTrue(report['ready'], report['issues'])
+        self.assertEqual((report['skuCount'], report['observedCount']), (2, 3))
+        amazon['listingEligibleVariants'] = [{'sku': 'P-original'}, {'sku': 'P-BLUE-L', 'asin': 'Copied-ASIN'}]
+        self.assertIn('刊登规格选择包含无法匹配', ' '.join(v.production_readiness(self.product)['issues']))
+
+    def test_a_sold_out_or_unobserved_child_never_passes(self):
+        for size in ('L', 'M'):
+            with self.subTest(size=size):
+                product = copy.deepcopy(self.product)
+                product['sourceImport']['amazon']['variants'].append(
+                    {'sku': 'P-BROWN', 'color_name': 'Brown', 'size_name': size})
+                self.assertIn('P-BROWN 没有可用于刊登', ' '.join(v.production_readiness(product)['issues']))
+
+    def test_requires_original_availability_evidence_and_real_stock_quote_and_counts(self):
+        for defect in ('source', 'stock', 'quote', 'count', 'missing_count'):
+            with self.subTest(defect=defect):
+                product = copy.deepcopy(self.product)
+                row = product['supplierVariantCoverage']['supplierObservedVariants'][0]
+                evidence = product['supplierAvailabilityEvidence']
+                if defect == 'source':
+                    evidence['sourceUrl'] = 'https://detail.1688.com/offer/456.html'
+                    expected = '保存观察时间及原始证据'
+                elif defect == 'stock':
+                    row['stock'] = True
+                    expected = '缺少有效的实际库存'
+                elif defect == 'quote':
+                    row['unitPriceCny'] = 'NaN'
+                    expected = '缺少有效的人民币采购报价'
+                elif defect == 'count':
+                    evidence['combinationCount'] = 4
+                    expected = '售卖规格总数与原货源观察汇总不一致'
+                else:
+                    evidence.pop('combinationCount')
+                    expected = '缺少原货源可供或全部规格的观察总数'
+                self.assertIn(expected, ' '.join(v.production_readiness(product)['issues']))
+
+    def test_explicit_exclusion_remains_visible_without_deleting_supplier_row(self):
+        self.product['supplierVariantCoverage']['supplierObservedVariants'][1]['exclusionReason'] = '原货源未提供 L 的实测数值'
+        report = v.production_readiness(self.product)
+        self.assertTrue(report['ready'], report['issues'])
+        self.assertEqual(report['excluded'][0]['reason'], '原货源未提供 L 的实测数值')
+        self.assertEqual(len(self.product['supplierVariantCoverage']['supplierObservedVariants']), 3)
+
+    def test_existing_raw_availability_text_can_supply_the_observed_count(self):
+        evidence = self.product['supplierAvailabilityEvidence']
+        evidence.pop('combinationCount')
+        evidence['raw'] = '尺码\r\nM\r\n¥15.40\r\n库存4件\r\nL\r\n¥15.40\r\n库存8件\r\n'
+        amazon = self.product['sourceImport']['amazon']
+        amazon['variants'].append({'sku': 'P-BLUE-L', 'color_name': 'Blue', 'size_name': 'L'})
+        report = v.production_readiness(self.product)
+        self.assertTrue(report['ready'], report['issues'])
+
+
 if __name__ == '__main__':
     unittest.main()

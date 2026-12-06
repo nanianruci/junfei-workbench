@@ -22,6 +22,15 @@ def selection(image,kind,cache_root=None,allow_full_frame=False):
         else:
             labels=garment_auto.parser().predict(image)
             semantic=labels=={'upper':1,'lower':2,'full':3}[kind]
+            if kind=='full' and semantic.sum()<max(50,labels.size*.001):
+                dress=garment_auto.dress_silhouette_candidate(labels,garment_auto.human_parser().predict(image))
+                if dress is not None:
+                    mask=Image.fromarray(dress.astype('uint8')*255)
+                    receipt={'method':'connected_primary_cloth_with_independent_dress_evidence','category':'full',
+                             'countableClothPixels':int(dress.sum()),'independentVisualReviewRequired':True}
+                    temp=file.with_suffix('.tmp');mask.save(temp,'PNG');temp.replace(file)
+                    meta.write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf-8')
+                    return mask,{**receipt,'sourcePixelSha256':hashlib.sha256(raw).hexdigest()}
             try:
                 mask,receipt=garment_auto.identify(image,Image.new('L',image.size),app_paths.DATA/'garment-embeddings',kind)
             except ValueError as error:
@@ -121,6 +130,21 @@ def calibrate(source,result,source_mask,result_mask):
         'medianDeltaEBefore':float(np.linalg.norm(before-target)),
         'medianDeltaEAfter':float(np.linalg.norm(after-target)),
         'method':'source_measured_Lab_offset_keep_local_light_contrast','humanReviewed':False}
+
+
+def measure_native(source,result,source_mask,result_mask):
+    """Measure a generated image without painting through categorical masks.
+
+    Strong hue/structure errors still fail independent QA and the same bounded
+    generation correction. A measurement is not a quality approval.
+    """
+    target,_=centre(source,source_mask);before,_=centre(result,result_mask)
+    error=float(np.linalg.norm(before-target))
+    return result.copy(),{'version':VERSION,'sourceLab':target.tolist(),'beforeLab':before.tolist(),'afterLab':before.tolist(),
+        'chromaErrorBefore':float(np.linalg.norm(before[1:]-target[1:])),
+        'chromaErrorAfter':float(np.linalg.norm(before[1:]-target[1:])),
+        'medianDeltaEBefore':error,'medianDeltaEAfter':error,'outsideChangedPixels':0,'allPixelsChanged':0,
+        'method':'native_generated_pixels_measured_no_categorical_mask_grade','reviewRequired':True,'qualityApproved':False,'humanReviewed':False}
 
 
 def construction_anchor(source,mask):

@@ -11,6 +11,16 @@ import test_pixel_recolour as fixtures
 
 
 class AutomaticModelTests(unittest.TestCase):
+ def test_independent_dress_evidence_adds_only_connected_garment(self):
+  cloth=np.zeros((100,100),'uint8');cloth[16:63,25:70]=1;cloth[5:9,5:80]=1
+  human=np.zeros_like(cloth);human[20:60,32:62]=7;human[55:81,27:68]=5
+  human[79:94,35:57]=12
+  result=auto.dress_silhouette_candidate(cloth,human)
+  self.assertIsNotNone(result)
+  self.assertTrue(result[64,50]);self.assertFalse(result[6,30]);self.assertFalse(result[80,45])
+  human[human==7]=4
+  self.assertIsNone(auto.dress_silhouette_candidate(cloth,human))
+
  def test_detached_headline_cannot_hide_a_full_garment_upper_body(self):
   labels=np.zeros((160,160),'uint8');labels[2:18,25:135]=1
   labels[50:110,55:110]=3;labels[110:155,50:115]=2

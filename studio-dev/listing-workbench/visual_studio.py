@@ -16,6 +16,7 @@ import image_provider
 import provider
 import creative_skills
 import image_composition
+import aplus_templates
 
 DB = app_paths.DATA / 'visual_studio.sqlite3'
 WORKER_LOCK = threading.Lock()
@@ -587,7 +588,7 @@ def generate(data, *, expected_provider=None):
     r={'id':uuid.uuid4().hex,'projectId':p['id'],'productId':p['productId'],'slot':index,'status':'submitting','attempt':0,'autoRepair':data.get('autoRepair') is True,'jobIds':[],'qc':[],'manual':False,'next':0,'promptSha256':hashlib.sha256(prompt.encode('utf-8')).hexdigest(),'config':{'model':data.get('model'),'size':data.get('size','1:1'),'resolution':data.get('resolution','2K')}}
     r['references']=refs
     if p.get('deliverable')=='aplus':
-        r['config']['deliveryCanvas']='1464x600'
+        r['config']['deliveryCanvas']=aplus_templates.canvas_for(p,index)
     with WORKER_LOCK:
         with closing(db()) as c:
             runs=c.execute('SELECT runs.body FROM runs JOIN projects ON projects.id=runs.project_id WHERE projects.product_id=?',(p['productId'],))
@@ -668,7 +669,7 @@ def review(p,index,url,source_layout=False,*,submitted_references=None):
             'Use plannedTypography only when artwork copy is required.'
         )
     if p.get('deliverable')=='aplus':
-        instruction+=' Inspect the delivered 1464x600 banner for any crop that cuts off required copy or the planned product detail.'
+        instruction+=f' Inspect the delivered {aplus_templates.canvas_for(p,index)} banner for any crop that cuts off required copy or the planned product detail.'
     check_fields=tuple(SCENE_FIELDS) if planned or camera else ()
     if check_fields:
         instruction+=(
@@ -722,7 +723,7 @@ def review(p,index,url,source_layout=False,*,submitted_references=None):
             instruction+=(
                 '\nA+ DESIGN CHECK: compare the rendered hierarchy to plannedTypography and plannedComposition. '
                 'A planned restrained heading must not become a heavy block that competes with the garment. '
-                'Check the actual delivered wide crop, readable table cells and breathing room around text. '
+                'Check the delivered framing, readable table cells and breathing room around text. '
                 'Treat an unexecuted required type treatment or composition as a technicalPass failure.'
             )
         context['plannedTypography']={'zone':card.get('text_zone'),'layoutStyle':card.get('layout_style'),
@@ -816,11 +817,14 @@ def advance(rid):
             gallery=p.get('deliverable','gallery')=='gallery'
             square_gallery=(not local and p.get('uiPlan') and gallery
                             and r.get('config',{}).get('size','1:1')=='1:1')
-            wide_aplus=not local and p.get('deliverable')=='aplus'
-            full_bleed=wide_aplus or (bool(p.get('uiPlan')) and gallery and r['slot']!=0 and not local)
+            aplus=p.get('deliverable')=='aplus'
+            delivery_canvas=aplus_templates.canvas_for(p,r['slot']) if aplus else ''
+            target=list(map(int,delivery_canvas.split('x'))) if aplus else [1600,1600]
+            minimum=min(target)
+            full_bleed=aplus or (bool(p.get('uiPlan')) and gallery and r['slot']!=0 and not local)
             artwork_url=job['images'][0]
             assets=job.get('assets') or []
-            if (wide_aplus or (square_gallery and r['slot']!=0)) and assets:
+            if (aplus or (square_gallery and r['slot']!=0)) and assets:
                 # The compatibility adapter may already have added white
                 # padding. Use the preserved provider pixels for a cover crop.
                 asset=assets[0]
@@ -830,11 +834,10 @@ def advance(rid):
                     raw=image_provider.local_image(asset['sourceAsset']['url'])
             technical=image_quality.inspect(raw,expected=job.get('canvas') if local else None,
                                              main=r['slot']==0 and gallery,
-                                             minimum=600 if wide_aplus else 1600,full_bleed=full_bleed,
+                                             minimum=minimum,full_bleed=full_bleed,
                                              size_chart=bool((p.get('uiPlan') or {}).get('images', [{}]*7)[r['slot']].get('size_chart')) if gallery and p.get('uiPlan') else False)
-            target=[1464,600] if wide_aplus else [1600,1600]
-            if (technical['pass'] and (wide_aplus or square_gallery) and technical['dimensions']!=target
-                    and (wide_aplus or r['slot']!=0 or technical['dimensions'][0]==technical['dimensions'][1])):
+            if (technical['pass'] and (aplus or square_gallery) and technical['dimensions']!=target
+                    and (aplus or r['slot']!=0 or technical['dimensions'][0]==technical['dimensions'][1])):
                 # IvyeaOps delivers a fixed canvas. Keep the original API
                 # result on the provider job and review the actual exported pixels.
                 from product_pixels import normalise_canvas
@@ -843,7 +846,7 @@ def advance(rid):
                 mime='image/png'
                 artwork_url=image_provider.custom_images.cache_image(raw)['url']
                 technical=image_quality.inspect(raw,expected=target,main=gallery and r['slot']==0,
-                                                 minimum=600 if wide_aplus else 1600,full_bleed=full_bleed,
+                                                 minimum=minimum,full_bleed=full_bleed,
                                                  size_chart=bool(p['uiPlan']['images'][r['slot']].get('size_chart')) if gallery and p.get('uiPlan') else False)
                 technical['providerOutput']={'dimensions':source_technical['dimensions'],
                                              'sha256':source_technical['sha256']}

@@ -20,7 +20,9 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _open(request, timeout):
-    return build_opener(_NoRedirect()).open(request, timeout=timeout)
+    opener = build_opener(_NoRedirect())
+    opener.addheaders = [('User-Agent', 'JunfeiWorkbench/1.0')]
+    return opener.open(request, timeout=timeout)
 
 
 def _config():

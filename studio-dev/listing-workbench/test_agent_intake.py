@@ -123,7 +123,7 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaises(ValueError): intake.validate(1, 'report', asins, other['id'])
         self.report['status'] = 'running'
         research.save(self.report)
-        with patch.object(research, 'ACTIVE', {'report'}), self.assertRaises(ValueError):
+        with patch.object(research, 'get', return_value=self.report), self.assertRaisesRegex(ValueError, '调研尚在运行'):
             intake.validate(1, 'report', asins, self.profile['id'])
 
 

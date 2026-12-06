@@ -13,7 +13,13 @@ def processor_version(kind):
         import garment_component_proposals as proposals
         import automatic_local_selection as local
         import sam2_local_backend as backend
-        return module.VERSION+':'+getattr(module,'ALGORITHM_VERSION','initial')+':'+revision.VERSION+':'+proposals.VERSION+':'+local.VERSION+':'+backend.VERSION
+        import source_native_selection_replay as native
+        import grounded_garment_subtype as subtype,source_grounded_subtype_replay as replay
+        replay_identity=':'+subtype.VERSION+':'+hashlib.sha256(Path(subtype.__file__).read_bytes()).hexdigest()+':'+replay.VERSION+':'+hashlib.sha256(Path(replay.__file__).read_bytes()).hexdigest()
+        return module.VERSION+':'+getattr(module,'ALGORITHM_VERSION','initial')+':'+revision.VERSION+':'+proposals.VERSION+':'+local.VERSION+':'+backend.VERSION+':'+native.VERSION+':'+hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest()+replay_identity
+    if kind=='material_witness':
+        import material_colour_witness
+        return material_colour_witness.POLICY+':'+hashlib.sha256(Path(material_colour_witness.__file__).read_bytes()).hexdigest()
     if kind=='reference_sample':
         import automatic_reference_sample as module
         return module.VERSION
@@ -39,6 +45,11 @@ def unresolved(row):
         or any(item.get('status') in ('pending','unknown') for item in row.get('modelIntents',[])))
 
 def upgrade_allowed(row):
+    import source_native_selection_replay as native,source_grounded_subtype_replay as subtype_replay
+    if row.get('groundedSubtypeReplay'):return False
+    if row.get('nativeSelectionReplay'):
+        return row.get('processorVersion')!=processor_version('selection')and subtype_replay.eligible(row,get,app_paths.DATA)
+    if native.eligible(row)and not unresolved(row):return True
     # A known semantic/local selection rejection has full retained vision
     # records. A transport exception or interrupted task is never a retry grant.
     return (row.get('status')=='failed' and not unresolved(row)
@@ -67,10 +78,11 @@ def asset_fields(data):
 def start(data,product):
     import image_engine,image_tool_vision
     kind=data.get('kind');request=data.get('requestId')
-    if kind not in ('selection','reference_sample','colour_check'):raise ValueError('自动检查类型无效')
+    if kind not in ('selection','reference_sample','material_witness','colour_check'):raise ValueError('自动检查类型无效')
     if not isinstance(request,str)or not 8<=len(request)<=100:raise ValueError('自动检查需要持久requestId')
     inputs={k:data[k]for k in ('source','mask','renderedImage','target','protected','reference','selectionTaskId','force','feedback','role')if k in data}
     if inputs.get('role','source_garment')not in ('source_garment','target_colour_reference'):raise ValueError('自动选区参考用途无效')
+    if kind=='material_witness'and(inputs.get('role')!='target_colour_reference'or set(inputs)-{'source','role'}):raise ValueError('真实双色样本只接受目标原图用途，不是完整换色选区')
     hashes={k:image_engine.asset(v)[1]for k,v in asset_fields(inputs).items()}
     if 'source'not in hashes:raise ValueError('自动检查缺少原图')
     if kind=='colour_check'and not all(k in hashes for k in ('mask','renderedImage')):raise ValueError('换色检查缺少选区或成图')
@@ -81,17 +93,47 @@ def start(data,product):
         if prior:
             if prior[0]!=signature:raise ValueError('原自动检查意图发生变化，未重新调用模型')
             return json.loads(prior[1])
+        live_shared=None;completed_material=None;exhausted_selection=None
         for item, in c.execute('SELECT body FROM tasks'):
             earlier=json.loads(item)
+            if data.get('parentTaskId')and earlier.get('parentTaskId')==data['parentTaskId']and(earlier.get('groundedSubtypeReplay')or earlier.get('nativeSelectionReplay')or earlier.get('processorVersion')==processor_version(kind)):
+                if earlier.get('signature')!=signature or earlier.get('productId')!=product['id']:raise ValueError('原接续子任务输入不同，未重新提交')
+                return earlier
+            # Concurrent colour slots can request the exact same target sample
+            # or source mask. Reuse that known live worker; never start another
+            # paid call and never treat a dead/unknown worker as live.
+            if (earlier.get('id')in ACTIVE and earlier.get('status')in('queued','running')
+                and earlier.get('signature')==signature and earlier.get('productId')==product['id']
+                and earlier.get('productName','')==product.get('name','')
+                and earlier.get('garmentKind')==__import__('garment_auto').category(product)
+                and earlier.get('processorVersion')==processor_version(kind)
+                and earlier.get('visionIdentity')==route and not data.get('parentTaskId')):
+                if live_shared is not None:raise ValueError('同一意图已有多个活动任务，保留原任务先核对，未启动新调用')
+                live_shared=earlier
+                continue
+            if(kind=='material_witness'and earlier.get('kind')==kind and earlier.get('status')=='completed'and earlier.get('productId')==product['id']and earlier.get('productName')==product.get('name','')and earlier.get('assetSha256',{}).get('source')==hashes['source']and earlier.get('visionIdentity')==route and earlier.get('processorVersion')==processor_version(kind)):
+                import material_colour_witness as witness
+                witness.assert_witness(earlier.get('result',{}).get('witness'),earlier['inputs']['source'],hashes['source'],image_engine.asset)
+                completed_material=earlier
+            if(kind=='selection'and not data.get('parentTaskId')and earlier.get('kind')==kind and earlier.get('productId')==product['id']and earlier.get('productName')==product.get('name','')and earlier.get('assetSha256',{}).get('source')==hashes['source']and earlier.get('inputs',{}).get('role','source_garment')==inputs.get('role','source_garment')):
+                import source_native_selection_replay as native
+                if native.eligible(earlier)or earlier.get('nativeSelectionReplay')or earlier.get('groundedSubtypeReplay'):
+                    if exhausted_selection is None or earlier.get('groundedSubtypeReplay')or(earlier.get('nativeSelectionReplay')and not exhausted_selection.get('groundedSubtypeReplay')):exhausted_selection=earlier
             if earlier.get('kind')==kind and earlier.get('assetSha256',{}).get('source')==hashes['source'] and unresolved(earlier):
                 raise ValueError('同一原图有未核对的模型调用，保留原任务 '+earlier['id']+'，未再次付费调用')
+        if exhausted_selection is not None:return {**exhausted_selection,'upgradeAllowed':upgrade_allowed(exhausted_selection)}
+        if completed_material is not None:return completed_material
+        if live_shared is not None:return live_shared
         if data.get('parentTaskId'):
             parent=get(data['parentTaskId'])
             if not upgrade_allowed(parent)or parent['inputs']!=inputs or parent['productId']!=product['id']:raise ValueError('不能以新版本改写原自动处理意图')
         row={'id':uuid.uuid4().hex,'requestId':request,'signature':signature,'productId':product['id'],'garmentKind':__import__('garment_auto').category(product),
             'productName':product.get('name',''),'kind':kind,'inputs':inputs,'assetSha256':hashes,'visionIdentity':route,'status':'queued','created':time.time(),'humanReviewed':False,
             'processorVersion':processor_version(kind),'parentTaskId':data.get('parentTaskId')}
-        if data.get('parentTaskId'):row['garmentKind']=parent['garmentKind']
+        if data.get('parentTaskId'):
+            row['garmentKind']=parent['garmentKind']
+            import source_grounded_subtype_replay as subtype_replay
+            if subtype_replay.eligible(parent,get,app_paths.DATA):row['groundedSubtypeReplay']={'version':subtype_replay.VERSION,'fromNativeTaskId':parent['id'],'phase':'queued','originalGlobalPlansConsumed':3,'newGlobalPlansSubmitted':0}
         save(row);ACTIVE.add(row['id'])
         threading.Thread(target=run,args=(row['id'],),daemon=True,name='image-tool-'+row['id'][:8]).start()
     return row
@@ -172,6 +214,16 @@ def perform(row):
         row.setdefault('modelCalls',[]).append(result['receipt']);save(row)
         return result
     if row['kind']=='selection':
+        import source_grounded_subtype_replay as subtype_replay
+        if row.get('parentTaskId')and row.get('groundedSubtypeReplay'):
+            mask,receipt=subtype_replay.perform(row,get(row['parentTaskId']),images['source'],images.get('protected'),vision,save,app_paths.DATA,get)
+            if receipt.get('verified')is not True or receipt.get('accepted')is not True:raise ValueError('商品类别证据接续未通过原完整检查')
+            return {'mask':image_engine.cache(mask),'receipt':receipt,'sourceSha256':row['assetSha256']['source']}
+        import source_native_selection_replay as native
+        if row.get('parentTaskId')and native.eligible(get(row['parentTaskId'])):
+            mask,receipt=native.perform(row,get(row['parentTaskId']),images['source'],images.get('protected'),vision,save,app_paths.DATA)
+            if receipt.get('verified')is not True or receipt.get('accepted')is not True:raise ValueError('原生模型接续没有通过原选区完整检查')
+            return {'mask':image_engine.cache(mask),'receipt':receipt,'sourceSha256':row['assetSha256']['source']}
         import automatic_garment_selection as selection
         if row['garmentKind']=='auto':raise ValueError('自动服装选区需要已识别的商品品类')
         feedback,previous_mask,quality_feedback=correction_evidence(data,row)
@@ -196,6 +248,12 @@ def perform(row):
                 subject=subject,max_attempts=3)
         if receipt.get('verified')is not True or receipt.get('accepted')is not True:raise ValueError('自动选区未完成独立验收')
         return {'mask':image_engine.cache(mask),'receipt':receipt,'sourceSha256':row['assetSha256']['source']}
+    if row['kind']=='material_witness':
+        import material_colour_witness as witness
+        def observe(instruction,context,urls,purpose):
+            return vision(instruction,{**context,'subject':row.get('productName'),'phase':purpose},[image_engine.asset(url)[0]for url in urls])['result']
+        value=witness.create(data['source'],row['assetSha256']['source'],image_engine.asset,image_engine.cache,observe)
+        return {'witness':value,'eligibleAsSourceSelection':False,'humanReviewed':False}
     if row['kind']=='reference_sample':
         import automatic_reference_sample as sampling
         if row['garmentKind']=='auto':raise ValueError('目标衣料取色需要已识别的商品品类')

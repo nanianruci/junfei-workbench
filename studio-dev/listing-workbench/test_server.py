@@ -124,14 +124,72 @@ class StudioTests(unittest.TestCase):
                 conn.execute('DELETE FROM workspace WHERE id=1')
                 if previous:conn.execute('INSERT INTO workspace VALUES (1,?,?)',previous)
 
-    def test_review_routes_and_invalid_input(self):
-        with patch('server.review_insights.collect', return_value={'samples': []}) as collect:
-            code, report = self.call('/api/reviews/fetch', {'market': 'UK', 'asins': 'B0FVS1X3SP'})
-            self.assertEqual(code, 200)
-            self.assertEqual(report['samples'], [])
-            collect.assert_called_once()
+    def test_research_routes_without_handoff_do_not_query_provider(self):
+        request = {'market': 'UK', 'asins': 'B0FVS1X3SP', 'source': 'sellersprite'}
+        with patch.object(server.competitors, 'analyse', side_effect=AssertionError('unexpected research')):
+            for path in ('/api/reviews/fetch', '/api/competitors/analyse'):
+                code, result = self.call(path, request)
+                self.assertEqual(code, 400)
+                self.assertIn('选品阶段', result['error'])
         self.assertEqual(self.call('/api/reviews/analyse', {'report': {}})[0], 400)
-        self.assertEqual(self.call('/api/reviews/fetch', {'market': 'UK', 'asins': 'invalid'})[0], 400)
+        self.assertEqual(self.call('/api/selection/start', {})[0], 404)
+        self.assertEqual(self.call('/api/product-library/review-supplement', {})[0], 404)
+
+    def test_selection_handoff_keeps_research_in_product_archive(self):
+        from contextlib import ExitStack
+
+        revision = self.call('/api/state')[1]['revision']
+        asin, competitor = 'B0HQ6T361R', 'B0FVS1X3SP'
+        timestamp = '2026-11-29T10:00:00+08:00'
+        bundle = {
+            'schemaVersion': 1, 'accountId': 1, 'market': 'US', 'asin': asin,
+            'title': 'Fixture jacket', 'collectedAt': timestamp, 'selection': {},
+            'supplier': {'url': 'https://detail.1688.com/offer/123456789012.html',
+                         'title': 'Fixture jacket', 'attributes': {'材质': 'Cotton'},
+                         'images': [], 'capturedAt': timestamp},
+            'research': {
+                'reference': {'market': 'US', 'asin': asin, 'title': 'Fixture reference'},
+                'competitors': {'source': 'sellersprite', 'market': 'US', 'input': competitor,
+                                'sources': [{'asin': competitor, 'status': 'ok'}],
+                                'keywords': [{'phrase': 'cotton jacket', 'selected': True,
+                                              'metrics': [{'searches': 1234}]}]},
+                'reviews': {'market': 'US', 'input': competitor,
+                            'samples': [{'id': 'R1', 'asin': competitor, 'text': 'Comfortable.'}]},
+            },
+        }
+        with server.database() as conn:
+            before = conn.execute('SELECT revision, body FROM workspace WHERE id=1').fetchone()
+        try:
+            with ExitStack() as stack:
+                for target in ('server.competitors.analyse', 'server.importer.preview',
+                               'provider.research_json', 'asin_reference.capture'):
+                    stack.enter_context(patch(target, side_effect=AssertionError('unexpected remote request')))
+                request = {'bundle': bundle, 'revision': revision}
+                code, imported = self.call('/api/selection-handoff/import', request)
+                self.assertEqual(code, 200, imported)
+                self.assertEqual(imported['remoteCalls'], 0)
+                pid = imported['productId']
+                code, reused = self.call('/api/selection-handoff/import', {**request, 'revision': imported['revision']})
+                self.assertEqual(code, 200, reused)
+                self.assertEqual(reused['productId'], pid)
+                self.assertTrue(reused['reused'])
+                product = next(item for item in self.call('/api/state')[1]['state']['products'] if item['id'] == pid)
+                self.assertEqual(product['competitorResearch']['US'], bundle['research']['competitors'])
+                self.assertEqual(product['reviewResearch']['US'], bundle['research']['reviews'])
+                self.assertEqual(product['editorAsinReference'], bundle['research']['reference'])
+                for path, payload, field in (
+                        ('/api/competitors/analyse', {'asins': competitor, 'source': 'sellersprite'}, 'keywords'),
+                        ('/api/reviews/fetch', {'asins': competitor}, 'samples'),
+                        ('/api/asin-reference/capture', {'asin': asin}, 'title')):
+                    code, result = self.call(path, {**payload, 'productId': pid, 'market': 'US'})
+                    self.assertEqual(code, 200, result)
+                    self.assertEqual(result['remoteCalls'], 0)
+                    self.assertTrue(result[field])
+        finally:
+            with server.database() as conn:
+                conn.execute('DELETE FROM workspace WHERE id=1')
+                if before:
+                    conn.execute('INSERT INTO workspace VALUES (1,?,?)', before)
 
     def test_custom_listing_prompt_settings_are_removed(self):
         self.assertEqual(self.call('/api/listing/prompt')[0], 404)

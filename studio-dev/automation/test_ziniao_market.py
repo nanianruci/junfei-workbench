@@ -17,7 +17,7 @@ ROW = '.dropdown-account-switcher.account-switcher-root .dropdown-account-switch
 class MarketTests(unittest.TestCase):
     def select(self, run, allow_dom_click=False):
         with patch.object(market.time, 'monotonic', return_value=1):
-            return market.select_observed_market(run, 'cli', store_id='123', market='UK', seller='Example Store', deadline=20,
+            return market.select_observed_market(run, 'cli', store_id='123', market='UK', seller='ExampleStore', deadline=20,
                                                  allow_dom_click=allow_dom_click)
 
     def test_already_open_menu_never_clicks_header_and_uses_trusted_row_input_first(self):

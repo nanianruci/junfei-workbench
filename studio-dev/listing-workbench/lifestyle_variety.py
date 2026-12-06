@@ -23,7 +23,7 @@ def choose_template_ids(library,count,requested=None,excluded=()):
         if len(chosen)==count:return chosen
     raise ValueError('没有足够不同的已核验种草模板；不复制同一版式凑数')
 
-def validate_plan(plan):
+def validate_plan(plan,same_model=False):
     shots=[s for s in plan['shots'] if s.get('apparelKind')=='ins']
     keys=set()
     for shot in shots:
@@ -36,7 +36,7 @@ def validate_plan(plan):
     norm=lambda value:re.sub(r'[\W_]+','',value.casefold())
     for left,right in itertools.combinations(shots,2):
         a,b=left['lifestylePresentation'],right['lifestylePresentation']
-        if any(norm(a[k])==norm(b[k]) for k in ('settingFamily','modelAppearance','styling')):
+        if any(norm(a[k])==norm(b[k]) for k in (('settingFamily',)if same_model else('settingFamily','modelAppearance','styling'))):
             raise ValueError('种草图场景、人物形象和搭配不能重复')
         if sum(norm(a[k])!=norm(b[k]) for k in ('pose','framing','composition'))<2:
             raise ValueError('种草图须在姿态、景别和构图中至少改变两项')
@@ -48,10 +48,12 @@ def review_set(task,model):
     if any(r.get('review',{}).get('blocking') or not r.get('review',{}).get('identityPreserved') for r in chosen):
         return {'policy':POLICY,'blocking':True,'issues':['单图未通过，不授予整组种草图通过'],'warnings':[],'reviewSkipped':'single-image-failure'}
     pairs=list(itertools.combinations(indices,2))
-    value=model('''Independently compare the ACTUAL finished lifestyle/template artworks, not just plan labels or template IDs. Reference1 is original GARMENT truth, not a required wearer identity. Following references are separate final artworks in supplied order. Judge each main adult wearer across separate artworks (supporting panels inside one template are intentionally coherent). For EVERY pair, are the scene setting family, adult model appearance, and pose/framing/composition/styling presentation visibly different? Similar glass-window/storefront settings, the same masked long-haired model/outfit and repeated near-identical standing camera views are not distinct even when template names differ. Different backgrounds alone cannot excuse repeated model and staging. Respect the garment's same construction/colour; variety cannot be achieved by inventing merchandise. Source wearer identity need not be copied. Keep existing product-fidelity, edge and colour failures blocking. Return JSON {blocking:bool,issues:[str],warnings:[str],pairs:[{left:int,right:int,sceneDistinct:bool,modelDistinct:bool,presentationDistinct:bool,evidence:str}]}. Use actual slot indices from context; return exactly all required pairs. Be explicit when faces or settings do not show enough evidence; do not manufacture a pass.''',
-        {'policy':POLICY,'brief':task['request']['brief'],'imageSlots':indices,'pairs':pairs,
+    request=task['request']
+    source_views=list(request['references'] if request.get('sourceDetailPolicy') else request['references'][:1])
+    value=model('''Independently compare the ACTUAL finished lifestyle/template artworks, not just plan labels or template IDs. The first sourceViewCount references are the original GARMENT photographs, in request order, not finished artwork or required wearer identity. They can show different authentic faces or views of the same garment. Judge structure using the matching source view; distinguish where a cord attaches from where it hangs. Remaining references are separate final artworks in supplied order. Judge each main adult wearer across separate artworks (supporting panels inside one template are intentionally coherent). For EVERY pair, are the scene setting family, adult model appearance, and pose/framing/composition/styling presentation visibly different? Similar glass-window/storefront settings, the same masked long-haired model/outfit and repeated near-identical standing camera views are not distinct even when template names differ. Different backgrounds alone cannot excuse repeated model and staging. Respect the garment's same construction/colour; variety cannot be achieved by inventing merchandise. Source wearer identity need not be copied. Keep existing product-fidelity, edge and colour failures blocking. Return JSON {blocking:bool,issues:[str],warnings:[str],pairs:[{left:int,right:int,sceneDistinct:bool,modelDistinct:bool,presentationDistinct:bool,evidence:str}]}. Use actual slot indices from context; return exactly all required pairs. Be explicit when faces or settings do not show enough evidence; do not manufacture a pass.''',
+        {'policy':POLICY,'brief':request['brief'],'imageSlots':indices,'pairs':pairs,'sourceViewCount':len(source_views),
          'planningIntent':[{'index':s['index'],'templateId':s['officialTemplate']['id'],'presentation':s['lifestylePresentation']} for s in shots]},
-        [task['request']['references'][0]]+[r['image'] for r in chosen],'independent_lifestyle_template_set_review')
+        source_views+[r['image'] for r in chosen],'independent_lifestyle_template_set_review')
     if not isinstance(value,dict) or type(value.get('blocking')) is not bool or not all(isinstance(value.get(k),list) and all(isinstance(x,str) for x in value[k]) for k in ('issues','warnings')):
         raise ValueError('种草整组检查没有明确结论，保留图片不自动通过')
     actual=value.get('pairs');seen=set()
@@ -64,7 +66,7 @@ def review_set(task,model):
             value['blocking']=True;value['issues'].append(f'种草图位{pair[0]+1}/{pair[1]+1}实际展示重复或证据不足：'+row['evidence'])
     if seen!=set(pairs) or len(actual)!=len(pairs):raise ValueError('种草整组检查漏了图对，不能放行')
     if value['issues']:value['blocking']=True
-    value.update(policy=POLICY,actualImages=[{'index':r['index'],'image':r['image'],'providerJobId':r.get('providerJobId')} for r in chosen],automaticSetRegenerationPerformed=False,humanReviewed=False)
+    value.update(policy=POLICY,sourceViews=source_views,actualImages=[{'index':r['index'],'image':r['image'],'providerJobId':r.get('providerJobId')} for r in chosen],automaticSetRegenerationPerformed=False,humanReviewed=False)
     return value
 
 def prepare_recovery(recipe,parent,product_id,asset,poll):

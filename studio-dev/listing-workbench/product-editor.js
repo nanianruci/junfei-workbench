@@ -149,7 +149,7 @@ function editorContext(p, step){
    if(kind==='research'){
     element.innerHTML='<div class="titlebar" hidden></div>';
     mountCompetitorResearch(element);
-    mountBuyerInsights();
+    mountBuyerInsights(element);
    }else if(kind==='visual'){
     element.innerHTML='<div class="notice"></div><div class="gallery"></div>';
     addAssets();

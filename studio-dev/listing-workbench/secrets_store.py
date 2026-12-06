@@ -38,10 +38,9 @@ def crypt(payload, decrypt=False):
 
 
 def location(name):
-    if name not in ('deepseek', 'apimart', 'sellersprite', 'aigocode', 'openai_image'):
+    if name not in ('deepseek', 'apimart', 'aigocode', 'openai_image'):
         raise ValueError('未知密钥服务')
-    root = Path(os.environ.get('JUNFEI_SHARED_CREDENTIALS', str(ROOT))) if name == 'sellersprite' else ROOT
-    return root / (name + ('.dpapi' if WINDOWS else '.fernet'))
+    return ROOT / (name + ('.dpapi' if WINDOWS else '.fernet'))
 
 
 def save(name, value):

@@ -66,3 +66,12 @@ studio-dev/experiments/
 **/wheels/
 **/installers/
 **/settings.local.cmd
+
+# New local/production state stays outside source control.
+**/*.json.previous
+**/.private/
+**/model/**/model.safetensors
+# Public model architecture configurations are source, not account settings.
+!**/models/**/model/config.json
+!**/models/**/model/preprocessor_config.json
+!**/models/**/model/processor_config.json

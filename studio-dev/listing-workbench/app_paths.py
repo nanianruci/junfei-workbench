@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 APP=Path(__file__).resolve().parent
+STATE_BODY_LIMIT=30 * 1024 * 1024 * 1024
 DATA=Path(os.environ.get('JUNFEI_ACCOUNT_DATA',str(APP/'data'))).resolve()
 DATA.mkdir(parents=True,exist_ok=True)
 WORKER_USER=int(os.environ.get('JUNFEI_WORKER_USER','0'))

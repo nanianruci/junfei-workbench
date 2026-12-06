@@ -27,3 +27,22 @@ export function nativeDraftMatches(data,input){
  const expected=new Set(input.goodsItems.map(v=>v.sku));
  return new Set(data.items.map(v=>v.sku)).size===expected.size&&data.items.every(v=>expected.has(v.sku));
 }
+
+// The ERP can transfer a one-row collection as a standalone draft. Prove this
+// against the exact native response, draft search baseline and every image.
+export function collapsedNativeDraftMatches(data, input, collection, transfer){
+ const variant=input.goodsItems[0],payload=collection?.payload,row=collection?.row;
+ if(input.goodsItems.length!==1||!variant||!payload||!row||transfer?.sent!==1||
+    transfer.response?.http!==200||transfer.response?.body?.code!==0||String(row.id)!==transfer.collectionId||
+    !row.join_platform?.includes('amazon')||!data||!Array.isArray(data.items)||data.items.length||
+    data.country_code!==null||data.market?.alias||data.sku!==variant.sku||data.title!==input.goods.title||
+    String(data.uid)!==String(row.uid)||payload.parent_sku!==input.goods.parentSku||
+    payload.items?.length!==1||payload.items[0].sku!==variant.sku||
+    payload.items[0].variation?.Color!==variant.color||payload.items[0].variation?.Size!==variant.size)return false;
+ const sourceID=data.from_goods_id??data.goods_id??data.collect_id??data.collection_id;
+ if(sourceID&&String(sourceID)!==transfer.collectionId)return false;
+ const images=payload.items[0].images;
+ return Array.isArray(images)&&images.length===7&&new Set(images).size===7&&data.main_image===images[0]&&
+  JSON.stringify(row.images)===JSON.stringify(images)&&
+  [images,[...images,...images]].some(form=>JSON.stringify(data.extra?.images)===JSON.stringify(form));
+}

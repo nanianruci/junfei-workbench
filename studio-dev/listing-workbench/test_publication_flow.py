@@ -44,6 +44,21 @@ class PublicationFlowTests(unittest.TestCase):
                 patch.object(flow.collection, 'finished_snapshot', return_value=self.snapshot):
             return flow.start(2, self.workspace, {'productId': 'P', 'destinationId': 'US', 'confirmed': True})
 
+    def test_original_publication_is_reused_but_new_submission_rechecks_supplier_specifications(self):
+        self.configure()
+        with patch.object(flow.threading, 'Thread') as worker:
+            self.product['selectionHandoff'] = {'schemaVersion': 1}
+            with self.assertRaisesRegex(ValueError, '货源规格待核对'):
+                self.start()
+            worker.assert_not_called()
+            handoff = self.product.pop('selectionHandoff')
+            original = self.start()
+            self.product['selectionHandoff'] = handoff
+            reused = self.start()
+            self.assertEqual(reused['id'], original['id'])
+            self.assertTrue(reused['reused'])
+            worker.assert_called_once()
+
     def test_settings_owned_preserve_history_and_never_start(self):
         with patch.object(flow.threading, 'Thread') as thread:
             old = self.configure()
@@ -84,6 +99,33 @@ class PublicationFlowTests(unittest.TestCase):
         flow.write_json(folder / 'receipt.json', receipt)
         with self.assertRaises(ValueError):
             flow._append_uk_sweatshirt_weave(2, job, folder, amended, evidence)
+
+    def test_quarter_zip_seller_weave_default_is_schema_and_product_bound(self):
+        import sqlite3
+        root = Path(self.temp.name)
+        setting = {'value': 'Knit', 'source': 'user_configured_defaults', 'instruction': 'Seller default, not supplier weave',
+                   'productId': 'P', 'sourceUrl': self.product['sourceUrl'], 'supplierVerified': False,
+                   'scope': 'missing_catalogue_attribute_only', 'configuredAt': '2026-12-05', 'schemaHash': 'real-gb'}
+        self.product['publicationAttributeDefaults'] = {'ukSweatshirtWeave': setting}
+        with sqlite3.connect(root / 'studio.sqlite3') as db:
+            db.execute('create table workspace (id integer, body text)')
+            db.execute('insert into workspace values (?, ?)', (1, json.dumps(self.workspace)))
+        db.close()
+        folder = flow.ROOT / 'quarter';folder.mkdir(parents=True)
+        packet = {'input': {'sha256': 'source-sha', 'goods': {'sourceUrl': self.product['sourceUrl']},
+                  'usPreparation': {'sweatshirtFacts': {'source': 'bound_supplier_quarter_zip_sweatshirt'}}}}
+        schema = {'country_code': 'GB', 'product_type_name': 'SWEATSHIRT', 'hash': 'real-gb',
+                  'schema_content': {'properties': {'weave_type': {'items': {'properties': {'value': {'examples': ['Knit'], 'anyOf': [{'type': 'string'}]}}}}}}}
+        receipt = {'jobId': 'quarter', 'productId': 'P', 'accountId': 2, 'snapshotSha256': 'source-sha',
+                   'phase': 'uk_preparation', 'error': 'Missing weave_type', 'usPublish': {'publishId': '123'},
+                   'ukCopy': {'phase': 'copy_verified'}, 'ukPrepare': {'schemaObservation': schema}}
+        flow.write_json(folder / 'receipt.json', receipt)
+        with patch.object(flow.app_paths, 'DATA', root):
+            with self.assertRaises(ValueError):
+                flow._append_uk_sweatshirt_weave(2, {'id': 'quarter', 'productId': 'P'}, folder, packet, {**setting, 'schemaHash': 'other'})
+            flow._append_uk_sweatshirt_weave(2, {'id': 'quarter', 'productId': 'P'}, folder, packet, setting)
+        self.assertEqual(json.loads((folder / 'input.json').read_text())['input']['ukPreparation']['sweatshirtWeave'], setting)
+        self.assertTrue(list((folder / 'amendments').glob('*.json')))
 
     def test_new_job_freezes_original_image_urls_and_skus_before_worker(self):
         self.configure()
@@ -209,9 +251,11 @@ class PublicationFlowTests(unittest.TestCase):
             self.assertEqual(facts['careInstructions'], 'Machine Wash')
             self.assertEqual(facts['sourceProductFacts']['careInstructions'], self.product['careInstructions'])
             self.assertEqual(facts['supplierModelNumber'], '1156')
-            self.assertEqual(facts['modelName'], '1156')
-            self.assertEqual(facts['modelNameEvidence']['path'], 'sourceImport.supplier.attributes.货号')
-            self.assertEqual(facts['modelNameEvidence']['sourceUrl'], self.product['sourceUrl'])
+            self.assertEqual(facts['modelName'], self.product['sku'])
+            self.assertEqual(facts['modelNumber'], self.product['sku'])
+            self.assertEqual(facts['modelNameEvidence']['assignment'], 'seller_parent_sku')
+            self.assertEqual(facts['supplierModelNumberEvidence']['sourceUrl'], self.product['sourceUrl'])
+            self.assertFalse(facts['modelNameEvidence']['supplierVerified'])
             self.assertEqual(facts['countryOfOrigin'], 'CN')
             self.assertEqual(facts['countryOfOriginSource']['source'], 'user_configured_defaults')
             self.assertEqual(facts['careInstructionsSource']['source'], 'user_configured_defaults')
@@ -362,6 +406,20 @@ class PublicationFlowTests(unittest.TestCase):
             with self.assertRaises(ValueError):flow.validate_submitted(bad,source)
         bad=copy.deepcopy(record);bad['usPublish']['publishId']=None
         with self.assertRaises(ValueError):flow.validate_submitted(bad,source)
+
+    def test_original_erp_online_observation_does_not_assert_amazon_online_verification(self):
+        self.configure()
+        with patch.object(flow.threading, 'Thread'):
+            result = self.start()
+        job = {**flow.owned(2, result['id']), 'status': 'submitted'}
+        receipt = self.successful_record()
+        receipt['usPublish']['latestObservation'] = {'publishId': '789', 'status': 'online',
+            'verification': 'accepted', 'failed': False, 'childCount': 1, 'allChildrenOnline': True}
+        flow.write_json(flow.ROOT / job['id'] / 'receipt.json', receipt)
+        public = flow.public(job)
+        self.assertTrue(public['usPublicationObservation']['allChildrenOnline'])
+        self.assertNotIn('ukPublicationObservation', public)
+        self.assertFalse(public['onlineVerified'])
 
     def test_worker_requires_us_acceptance_before_uk_login_and_preserves_original_ids(self):
         self.configure()

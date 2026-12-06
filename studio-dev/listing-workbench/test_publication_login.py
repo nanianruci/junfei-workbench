@@ -21,9 +21,9 @@ class PublicationLoginMethodTests(unittest.TestCase):
             guard.start()
             self.addCleanup(guard.stop)
         self.job = {'id': 'original-job', 'accountId': 2}
-        self.connection = {'accountId': 2, 'storeId': '27852913493513', 'storeName': '示例店铺',
-                           'seller': 'Example Store', 'erpAccount': '示例ERP账号'}
-        self.authorization = {'accountId': 2, 'storeId': self.connection['storeId'], 'seller': 'Example Store',
+        self.connection = {'accountId': 2, 'storeId': '10000000000001', 'storeName': '示例用户护照4',
+                           'seller': 'ExampleStore', 'erpAccount': '示例用户1'}
+        self.authorization = {'accountId': 2, 'storeId': self.connection['storeId'], 'seller': 'ExampleStore',
                               'market': 'UK', 'allowMarketDomClick': True,
                               'source': 'Explicit user authorization of this store market input method only',
                               'authorizedAt': '2026-11-17T10:41:04+08:00'}
@@ -47,8 +47,8 @@ class PublicationLoginMethodTests(unittest.TestCase):
         receipt.write_text('{"oldReceipt":"preserved"}', encoding='utf-8')
         command = self.command()
         self.assertEqual(command.count('--allow-market-dom-click'), 1)
-        for flag, value in (('--store-id', self.connection['storeId']), ('--seller', 'Example Store'),
-                            ('--market', 'UK'), ('--account', '示例ERP账号'), ('--receipt', str(receipt))):
+        for flag, value in (('--store-id', self.connection['storeId']), ('--seller', 'ExampleStore'),
+                            ('--market', 'UK'), ('--account', '示例用户1'), ('--receipt', str(receipt))):
             self.assertEqual(command[command.index(flag) + 1], value)
         self.assertIn('--ensure-site', command)
         self.assertEqual((self.job, self.connection), before)
@@ -63,7 +63,7 @@ class PublicationLoginMethodTests(unittest.TestCase):
     def test_other_account_store_seller_or_market_cannot_inherit_current_authorization(self):
         self.save_policy()
         for changes in ({'accountId': 3}, {'storeId': '27852913493514'}, {'seller': 'Other'},
-                        {'seller': 'marlowi'}, {'storeId': 27852913493513}, {'accountId': '2'}):
+                        {'seller': 'marlowi'}, {'storeId': 10000000000001}, {'accountId': '2'}):
             with self.subTest(changes=changes):
                 original = self.connection
                 self.connection = {**original, **changes}

@@ -21,7 +21,7 @@ from PIL import Image
 import garment_component_proposals
 
 VERSION = 'automatic-garment-selection-v1'
-ALGORITHM_VERSION = 'source-conserving-planner-proposals-v8'
+ALGORITHM_VERSION = 'source-conserving-planner-proposals-v12-grounded-target-subtype'
 LOCK = threading.RLock()
 TARGET = {'upper': 1, 'lower': 2, 'full': 3}
 HUMAN_CLOTH = {'upper': (4,), 'lower': (5, 6), 'full': (7,)}
@@ -49,6 +49,12 @@ Do not put negative points on garment shadows, pale highlights, stitching or
 material transitions. Pale long sleeves are not bare arms. Smooth sleeves and
 quilted torso can be the same garment. Do not put positive points on a belt,
 bag or its strap, a phone, hair or another garment.
+If context.sourceShadowInspection supplies extra enlarged source crops, its
+colour overlay is only a parser-disagreement hypothesis, never proof of cloth.
+Inspect real folds inside a collar/hood and behind the neck at the source crop
+scale. For a genuinely missed visible shadow fold, place a verified cloth point
+inside that fold rather than only on its neighbouring bright edge. Reject real
+skin, hair and background even when either local parser suggests clothing.
 Narrow protection paths are for thin visible occluders such as a bag strap.
 Their widthFraction is relative to min(image width,height), at most 0.04.
 Keep previously correct source-supported points, including repaired visible
@@ -141,6 +147,15 @@ def local_failure_resume_info(receipt, folder, cache_root):
         if stored.get('state') != 'completed':
             return {'eligible': False, 'reason': 'visual_call_pending_or_unknown'}
     attempts = receipt.get('attempts', [])
+    retry_origin=__import__('source_review_coordinates').path_retry_origin(receipt)
+    if retry_origin:
+        return {'eligible':True,'reason':'known_review_pixel_coordinate_format','failure':{
+            'exceptionType':'VisionIntentConflict','stage':'local_replay_diagnostic_path',
+            'error':receipt['error']},'originalRunPath':retry_origin}
+    if __import__('source_review_coordinates').known_failure(receipt):
+        return {'eligible':True,'reason':'known_review_pixel_coordinate_format','failure':{
+            'exceptionType':'ValueError','stage':'consume_preceding_independent_review',
+            'error':attempts[-1]['error']},'originalRunPath':str(run_path)}
     if (attempts and all(a.get('state') == 'rejected' and _sam_point_contradiction(a.get('error', ''))
             and a.get('compiled') and not a.get('quality') and not a.get('independentReview') for a in attempts)):
         return {'eligible': True, 'reason': 'known_local_sam_point_contradiction', 'failure': {
@@ -275,11 +290,23 @@ class LocalBackend:
             proposal = coarse.copy()
             branch = 'source_grabcut_after_joint_sam_contradiction'
         refinement_points = points['foreground'] + points.get('sourceClothAnchors', [])
+        shadow_audit=None;shadow=[]
+        if branch=='joint_sam_then_source_grabcut' and points.get('sourceShadowCandidates'):
+            from source_shadow_cloth import corroborate
+            existing=points.get('sourceClothRidgePixels',[])
+            shadow,shadow_audit=corroborate(proposal,points['sourceShadowCandidates'],protected,max(0,2048-len(existing)))
         if points.get('sourceClothRidgePixels'):
             refined = _refine_source_cloth(source, proposal, points, protected)
         else:
             refined = garment_workflow.GarmentSelector.refine(source, proposal,
                 points['background'], protected, refinement_points)
+        if shadow:
+            # Restore only the actual native proposal's source-supported
+            # shadow pixels as probable cloth. They do NOT become certain
+            # foreground seeds; the original source-RGB matting and QA remain.
+            value=np.asarray(refined.convert('L')).copy()
+            for x,y in shadow:value[y,x]=proposal.getpixel((x,y))
+            refined=Image.fromarray(value)
         refined = garment_workflow.prompted_components(refined, refinement_points)
         final = garment_workflow.combine(coarse, refined, protected, 'replace')
         return final, {'branch': branch, 'samDiagnostics': diagnostics,
@@ -288,6 +315,7 @@ class LocalBackend:
             'sourceClothRidgePixelCount': len(points.get('sourceClothRidgePixels', [])),
             'sourcePixelRefinement': 'source_GrabCut_with_dual_semantic_thin_cloth_ridges'
                 if points.get('sourceClothRidgePixels') else 'existing_GarmentSelector.refine_GrabCut',
+            'sourceShadowRestoration':shadow_audit,
             'numericAndIndependentReviewRequired': True, 'imageGenerationSubmitted': False, 'humanReviewed': False}
 
     def matte(self, source, mask, protected, points):
@@ -301,13 +329,17 @@ class LocalBackend:
         }
 
 
-def _local_evidence(source, kind, cloth, human, explicit):
+def _local_evidence(source, kind, cloth, human, explicit, *, primary_override=None):
     if cloth.shape != (source.height, source.width) or human.shape != cloth.shape:
         raise ValueError('本地语义尺寸与原图不匹配')
     if not np.isin(cloth, [0, 1, 2, 3]).all() or not np.isin(human, np.arange(18)).all():
         raise ValueError('本地模型标签超出固定类别范围')
     opaque_source = np.asarray(source.convert('RGBA').getchannel('A')) > 0
-    primary = (cloth == TARGET[kind]) & opaque_source
+    from cloth_subtype_consensus import primary as source_primary
+    primary = source_primary(cloth,human,opaque_source,kind)
+    if primary_override is not None:
+        if not isinstance(primary_override,np.ndarray)or primary_override.shape!=cloth.shape or primary_override.dtype!=bool:raise ValueError("商品类别证据格式不符")
+        primary=primary_override&opaque_source
     # Strong requested-kind evidence from the clothing parser can bridge a
     # HUMAN garment subtype error (e.g. trousers called upper clothing). Human
     # skin/arm/hair/accessory labels never participate in this bridge.
@@ -690,6 +722,12 @@ def _source_path_refinement(plan, row, path_points, ribbon, evidence):
         audit['reason']='occluder_source_window_too_large';return ribbon>0,audit
     lab=evidence['sourceLab'][y0:y1,x0:x1]
     centres=[np.median(evidence['sourceLab'][max(0,y-1):y+2,max(0,x-1):x+2],axis=(0,1)) for x,y in object_points]
+    if row['kind']=='accessory':
+        from compact_accessory_protection import refine
+        compact,compact_audit=refine(ribbon,evidence,object_points,centres)
+        if compact is not None:
+            return compact,compact_audit
+        audit['compactAccessory']=compact_audit
     delta=np.min(np.stack([np.linalg.norm(lab-c,axis=2) for c in centres]),axis=0)
     tube=ribbon[y0:y1,x0:x1]>0
     cloth_distance=evidence['distance'][y0:y1,x0:x1].copy()
@@ -864,7 +902,7 @@ def _compile_plan(plan, size, evidence, explicit, instance_protection=None,
             and sum(along) / max(1, len(along)) >= .6
             and longest_unmatched <= max(6, round(width * min(size) * 2)))
         source_instance,path_refinement=_source_path_refinement(plan,row,points,ribbon,evidence)
-        if path_refinement['method']=='source_pixel_occluder_grabcut':
+        if path_refinement['method'] in ('source_pixel_occluder_grabcut','source_pixel_compact_accessory'):
             supported=source_instance;refined_occluders|=source_instance
         elif source_anchored:
             supported=ribbon>0
@@ -1072,17 +1110,25 @@ def _reuse_completed_call(origin, destination, instruction, context, images, *, 
         raise VisionCallUnknown('已有视觉请求未完成，未重发或覆盖')
     if saved.get('signature') != _sha(_json(saved.get('request')).encode()):
         raise VisionIntentConflict('原视觉请求回执签名不符，未继续付费分析')
-    signature = _sha(_json(_vision_request(instruction, context, images)).encode())
-    if saved['signature'] != signature:
+    current_request=_vision_request(instruction, context, images)
+    signature = _sha(_json(current_request).encode())
+    alias=signature!=saved['signature'] and __import__('source_review_coordinates').path_only_alias(saved['request'],current_request)
+    if saved['signature'] != signature and not alias:
         if required:raise VisionIntentConflict('本地接续的首次规划意图变化，未重复调用模型')
         return False
-    raw = origin.read_bytes()
+    raw = origin.read_bytes();origin_raw=raw;origin_signature=saved['signature']
+    if alias:
+        saved['reusedOriginalRequest']={'path':str(origin),'sha256':_sha(raw),'signature':saved['signature'],
+            'reason':'identical_candidate_PNG_diagnostic_path_only','newModelCall':False}
+        saved.update(request=current_request,signature=signature)
+        raw=_json(saved).encode('utf8')
     if destination.exists():
         if destination.read_bytes() != raw:raise VisionIntentConflict('接续视觉回执已存在且不同，未覆盖')
     else:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open('xb') as stream:stream.write(raw)
-    return {'path': str(origin), 'recordSha256': _sha(raw), 'signature': signature}
+    return {'path': str(origin), 'recordSha256': _sha(origin_raw), 'signature': origin_signature,
+            **({'pathOnlyAlias':True,'aliasedReceiptSha256':_sha(raw)}if alias else{})}
 
 
 def _vision_call(vision, folder, name, instruction, context, images):
@@ -1237,6 +1283,11 @@ def prepare(source, kind, *, vision, cache_root, protected=None, local_backend=N
         'localModelIdentity': local_identity,
         'proposalHelper':{'version':garment_component_proposals.VERSION,
             'moduleSha256':_sha(Path(garment_component_proposals.__file__).read_bytes())}}
+    import source_shadow_cloth as shadow_helper
+    identity['sourceShadowHelper']={'version':shadow_helper.VERSION,
+        'moduleSha256':_sha(Path(shadow_helper.__file__).read_bytes())}
+    import grounded_garment_subtype as subtype_helper
+    identity['groundedSubtypeHelper']={'version':subtype_helper.VERSION,'moduleSha256':_sha(Path(subtype_helper.__file__).read_bytes())}
     key = _sha(_json(identity).encode())
     folder = Path(cache_root).resolve() / VERSION / key
     folder.mkdir(parents=True, exist_ok=True)
@@ -1291,12 +1342,29 @@ def prepare(source, kind, *, vision, cache_root, protected=None, local_backend=N
         try:
             cloth, human, model_meta = backend.labels(source)
             evidence = _local_evidence(source, kind, np.asarray(cloth), np.asarray(human), protected)
+            if callable(getattr(backend,'augment_evidence',None)):
+                original_protection=evidence['protected'].copy();original_cloth=evidence['cloth'].copy();original_human=evidence['human'].copy()
+                evidence=backend.augment_evidence(source,evidence)
+                if(not np.array_equal(evidence['protected'],original_protection)or not np.array_equal(evidence['cloth'],original_cloth)or not np.array_equal(evidence['human'],original_human)):raise ValueError('本地新证据不得改写原模型标签或硬保护')
             receipt['localModels'] = model_meta
             np.savez_compressed(run_path / 'local-labels.npz', cloth=cloth, human=human)
             _save_image(source, run_path / 'source.png')
             _save_image(evidence['coarse'], run_path / 'coarse.png')
             proposals=garment_component_proposals.propose(source,kind,evidence,max_regions=6)
             proposal_context=proposals['context'];proposal_montage=proposals['montage']
+            from source_shadow_cloth import inspection
+            shadow_context,shadow_montage=inspection(source,evidence)
+            if shadow_context.get('sourcePixelSha256')!=identity['sourcePixelSha256']:
+                raise ValueError('阴影诊断源图哈希与当前任务不符')
+            shadow_path=run_path/'source-shadow-inspection.json';_write(shadow_path,shadow_context)
+            receipt['sourceShadowInspection']={'version':shadow_helper.VERSION,
+                'unverifiedHypothesis':True,'certifiesSelection':False,
+                'contextPath':str(shadow_path),'contextSha256':_sha(shadow_path.read_bytes()),
+                'regionCount':len(shadow_context['regions'])}
+            if shadow_montage is not None:
+                shadow_image=run_path/'source-shadow-inspection.png';_save_image(shadow_montage,shadow_image)
+                receipt['sourceShadowInspection'].update(montagePath=str(shadow_image),
+                    montagePngSha256=_sha(shadow_image.read_bytes()),montagePixelSha256=_pixels(shadow_montage,'RGB'))
             if proposal_context.get('sourcePixelSha256')!=identity['sourcePixelSha256']:
                 raise ValueError('候选源图哈希与当前任务不符')
             proposal_path=run_path/'source-proposals.json';_write(proposal_path,proposal_context)
@@ -1310,7 +1378,7 @@ def prepare(source, kind, *, vision, cache_root, protected=None, local_backend=N
                     montagePngSha256=_sha(montage_path.read_bytes()),montagePixelSha256=_pixels(proposal_montage,'RGB'))
             current = evidence['coarse']
             prior_feedback = copy.deepcopy(initial_feedback)
-            prior_independent_review = None
+            prior_independent_review = backend.prior_independent_review() if callable(getattr(backend,'prior_independent_review',None)) else None
             accumulated_background = Image.new('L', source.size)
             background_proofs = []
             conservation_prior = None
@@ -1325,22 +1393,31 @@ def prepare(source, kind, *, vision, cache_root, protected=None, local_backend=N
                     'independentConsensus': int(evidence['consensus'].sum())}, 'previousFailure': prior_feedback}
                 if subject is not None:context['subject'] = copy.deepcopy(subject)
                 context['sourceProposals']=copy.deepcopy(proposal_context)
+                context['sourceShadowInspection']=copy.deepcopy(shadow_context)
                 plan_images = [source, _overlay(source, current)]
                 if proposal_montage is not None:plan_images.append(proposal_montage)
+                if shadow_montage is not None:
+                    context['sourceShadowInspection']['imageIndex']=len(plan_images)+1
+                    plan_images.append(shadow_montage)
                 plan_instruction=PLAN_INSTRUCTION.replace('{kind}',kind)+PLAN_PROPOSAL_INSTRUCTION
                 if original_run is not None:
                     reused = _reuse_completed_call(original_run / f'attempt-{attempt + 1:02}' / 'plan.json',
                         attempt_folder / 'plan.json', plan_instruction, context, plan_images,
-                        required=attempt == 0)
+                        required=attempt == 0 or bool(resumed and resumed.get('reason')=='known_review_pixel_coordinate_format'))
                     entry['planReusedFrom'] = reused or None
                     if not reused:entry['newPlanReason'] = 'new_actual_local_or_quality_feedback'
                 plan = _vision_call(vision, attempt_folder, 'plan', plan_instruction, context, plan_images)
                 entry['plan'] = plan
                 try:
-                    instance_mask, instance_audit = _instance_protection(source, plan, evidence,
-                        prior_independent_review)
+                    resolved_review,coordinate_audit=__import__('source_review_coordinates').decode(prior_independent_review,source.size)
+                    entry['precedingReviewCoordinates']=coordinate_audit
+                    evidence,subtype_audit=subtype_helper.rebind(source,evidence,plan)
+                    entry['sourceSubtypeGrounding']=subtype_audit
+                    instance_mask,instance_audit=subtype_helper.other_instance(evidence,plan,resolved_review)
+                    if not instance_audit['acceptedComponents']:
+                        instance_mask, instance_audit = _instance_protection(source, plan, evidence,resolved_review)
                     background_mask, background_audit = _background_protection(source, plan, evidence,
-                        prior_independent_review)
+                        resolved_review)
                     old_background = np.asarray(accumulated_background) > 0
                     combined_background = old_background | (np.asarray(background_mask) > 0)
                     accumulated_background = Image.fromarray(combined_background.astype('uint8')*255)
@@ -1356,6 +1433,11 @@ def prepare(source, kind, *, vision, cache_root, protected=None, local_backend=N
                     automatic_points, automatic_audit = _source_cloth_anchors(source, evidence, points, protection)
                     points['sourceClothAnchors'] = automatic_points
                     points['sourceClothRidgePixels'] = automatic_audit['sourceClothRidgePixels']
+                    from source_shadow_cloth import propose
+                    shadow_candidates,shadow_audit=propose(source,evidence,points,protection,
+                        maximum=max(0,2048-len(points['sourceClothRidgePixels'])))
+                    points['sourceShadowCandidates']=shadow_candidates
+                    compiled['sourceShadowProposals']=shadow_audit
                     compiled['candidateDomainRecovery'] = recovery
                     compiled['instanceSeparation'] = instance_audit
                     compiled['automaticSourceConstraints'] = automatic_audit
@@ -1397,7 +1479,8 @@ def prepare(source, kind, *, vision, cache_root, protected=None, local_backend=N
                     if subject is not None:review_context['subject'] = copy.deepcopy(subject)
                     if original_run is not None:
                         reused = _reuse_completed_call(original_run / f'attempt-{attempt + 1:02}' / 'review.json',
-                            attempt_folder / 'review.json', REVIEW_INSTRUCTION.replace('{kind}', kind), review_context, [source, overlay])
+                            attempt_folder / 'review.json', REVIEW_INSTRUCTION.replace('{kind}', kind), review_context, [source, overlay],
+                            required=attempt==0 and bool(resumed and resumed.get('reason')=='known_review_pixel_coordinate_format'))
                         entry['reviewReusedFrom'] = reused or None
                     reviewed = _review(_vision_call(vision, attempt_folder, 'review', REVIEW_INSTRUCTION.replace('{kind}', kind),
                         review_context, [source, overlay]))

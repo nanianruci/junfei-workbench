@@ -1,0 +1,31 @@
+{
+  "snapshotDate": "2026-12-06",
+  "preparedAtUtc": "2026-12-06T09:10:06.382434+00:00",
+  "sourceFiles": 1262,
+  "sourceManifestSha256": "13e5a034e44766de635d92c1cb0065f5c28d55862a36fd8f041ab26a51b1f9f2",
+  "source": "canonical studio-dev source, project workflow and current installed image-skill scripts",
+  "privacy": {
+    "scan": "passed",
+    "realConfigIncluded": false,
+    "credentialsIncluded": false,
+    "businessDatabasesIncluded": false,
+    "taskReceiptsOrProductImagesIncluded": false,
+    "modelWeightsIncluded": false,
+    "thirdPartyTemplateAssetsIncluded": false,
+    "machineIdentityExamples": "consistent pseudonyms"
+  },
+  "verification": {
+    "pythonSyntax": 848,
+    "javascriptSyntax": 235,
+    "jsonSyntax": 23,
+    "frontend": "TypeScript and Vite production build passed",
+    "automationTests": 194,
+    "publisherAdapterTests": 29,
+    "realModelOrERPActionsPerformed": false
+  },
+  "notes": [
+    "Safe config.example.json is disabled by default; existing automation unit tests were run with an isolated ignored copy as config.json.",
+    "Initial snapshot checks found missing test configuration and placeholder tokenization issues; these were corrected in the upload snapshot and all listed checks rerun. Live source and runtime were not edited.",
+    "GitHub history and existing remote-only files are retained; this is a source-only update, not a complete offline installer or production migration."
+  ]
+}

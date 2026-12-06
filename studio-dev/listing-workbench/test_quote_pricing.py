@@ -60,5 +60,43 @@ class QuotePricingTests(unittest.TestCase):
         p['supplierPackageObservation']['weightG']=500
         with self.assertRaisesRegex(ValueError,'不同'):q.estimate(p,'US')
 
+    def test_clothing_actual_weight_without_dimensions_uses_apparel_route(self):
+        self.policy.update(apparel_billing_basis='actual_weight',
+            apparel_billing_authorization={'instruction':'服装不需要包装尺寸 按照实重发布'},
+            preferred_channels_by_product_type={'apparel':{'US':['rates.json|CLOTHING']}})
+        p={**self.product,'name':'女士半身裙'}
+        del p['packageDimensions']
+        result=q.estimate(p,'US')
+        self.assertEqual(result['chargeableKg'],'0.975')
+        self.assertEqual(result['billingBasis'],'actual_weight')
+        self.assertIsNone(result['volumetricKg'])
+        self.assertIsNone(result['dimensionsCm'])
+        self.assertEqual(result['channel'],'rates.json|CLOTHING')
+        self.assertEqual(result['freightRmb'],'0.975')
+        self.assertEqual(result['billingBasisAuthorization'],self.policy['apparel_billing_authorization'])
+        p['packageDimensions']='100 x 100 x 100 cm'
+        self.assertEqual(q.estimate(p,'US')['chargeableKg'],'0.975')
+
+    def test_apparel_policy_keeps_non_clothing_volumetric_requirements(self):
+        self.policy['apparel_billing_basis']='actual_weight'
+        p={**self.product,'name':'桌垫'}
+        with self.assertRaisesRegex(ValueError,'长宽高'):
+            q.estimate({**p,'packageDimensions':''},'US')
+        with self.assertRaisesRegex(ValueError,'档位'):
+            q.estimate({**p,'packageDimensions':'100 x 10 x 8 cm'},'US')
+
+    def test_clothing_actual_weight_keeps_original_source_and_weight_validation(self):
+        self.policy['apparel_billing_basis']='actual_weight'
+        p={**self.product,'name':"Women's Skirt",'packageDimensions':'',
+            'sourceUrl':'https://detail.1688.com/offer/1.html',
+            'supplierPackageObservation':{'adoptedAsPackageWeight':True,
+                'sourceUrl':'https://detail.1688.com/offer/1.html','weightG':975}}
+        self.assertEqual(q.estimate(p,'US')['chargeableKg'],'0.975')
+        p['supplierPackageObservation']['weightG']=500
+        with self.assertRaisesRegex(ValueError,'不同'):q.estimate(p,'US')
+        for weight in ('0 g','unknown',True):
+            with self.subTest(weight=weight),self.assertRaises(ValueError):
+                q.estimate({**p,'packageWeight':weight},'US')
+
 
 if __name__=='__main__':unittest.main()

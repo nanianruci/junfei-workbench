@@ -13,6 +13,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from image_variant_policy import contract as image_contract
+
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = ('selection', 'sourcing', 'research', 'listing', 'images', 'export', 'publish', 'verify')
 CHECKS = {
@@ -278,6 +280,8 @@ def read_json(path):
 
 def doctor(config, root=ROOT):
     problems = []
+    try:image_contract(config['images'])
+    except ValueError as error:problems.append(str(error))
     for field in ('platform', 'store', 'quantity', 'shipping_template'):
         if config['publishing'].get(field) is None or config['publishing'].get(field) == '':
             problems.append('publishing.' + field + ' 未设置')
@@ -305,6 +309,7 @@ def readiness(config, root=ROOT):
         'defaults': config.get('defaults', {}),
         'profile': config.get('defaults', {}).get('profile'),
         'image_generation': 'enabled' if enabled else 'disabled_use_existing_assets',
+        'image_workflow': image_contract(config['images']),
         'issues': issues,
         'gaps': [
             '选品、货源、关键词研究、文案、图片生成、导出和在售核对尚未全部连成无人值守执行器',
@@ -404,12 +409,14 @@ class Pipeline:
                 issues = doctor(cfg)
                 if issues:
                     raise ValueError('; '.join(issues))
+            image_workflow=image_contract(cfg['images'])if stage=='images'else None
             token = uuid.uuid4().hex
             self.db.execute("UPDATE jobs SET status='running',token=?,attempts=attempts+1,updated_at=? WHERE id=?", (token, now(), job))
             self.event(job, stage, 'claimed', {'token': token})
             # These are gates the operator must satisfy, not results already observed.
             return {'job_id': job, 'stage': stage, 'token': token,
-                    'required_checks': CHECKS[stage], 'config': cfg}
+                    'required_checks': CHECKS[stage], 'config': cfg,
+                    **({'image_workflow':image_workflow}if image_workflow is not None else{})}
 
     def finish(self, job, token, evidence):
         with self.transaction():

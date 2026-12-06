@@ -253,7 +253,7 @@ automation/config.json和CLI台账仍用于Codex手工全流程调度。网页�
 
 当前运行EXE为D:/AmazonAgentReleases/20261102-bullet-layout-fix/AmazonAgent/AmazonAgent.exe，端口18765，切换前检查空闲并备份数据库，账号与草稿保留。11项文案测试、18项流程测试及隔离桌面冒烟检查通过。未生图、未导出合格交付包、未新增ERP提交；预算仍为每款5元/每日200元、生图关闭。包装件数、毛重、材质组成、图片权利及图片报价待核实，不能据此标记全流程完成。
 
-后续同日实测已将五项事实编辑稿通过ego脚本写入示例店铺-美国原草稿172528873，保存后核对未发布列表并重开逐项验证，售价7.69/库存88/处理3天/Migrated Template未变化；仍未发布。回执automation/data/ego-draft-executions/2aebc8439530061dfa178e0e2585d69c7f853df8601998ed252da4cfd5574911.json。此为独立执行器真实校准，网页任务中心尚未接入；网页审核仍未通过。独立草稿工具EXE和桌面ego快捷方式已更新至20261102-ego-copy-fields版本。两家供应商已重新核查，未补齐资料。APIMart黄金账号gpt-image-2报价已读取，2K为0.15 Credits/张、充值100 Credits为10美元；人民币最高成本尚未核实，未启用生图。详见automation/data/ego-copy-fields-progress-20261102.json。
+后续同日实测已将五项事实编辑稿通过ego脚本写入示例简称护照4-美国原草稿172528873，保存后核对未发布列表并重开逐项验证，售价7.69/库存88/处理3天/Migrated Template未变化；仍未发布。回执automation/data/ego-draft-executions/2aebc8439530061dfa178e0e2585d69c7f853df8601998ed252da4cfd5574911.json。此为独立执行器真实校准，网页任务中心尚未接入；网页审核仍未通过。独立草稿工具EXE和桌面ego快捷方式已更新至20261102-ego-copy-fields版本。两家供应商已重新核查，未补齐资料。APIMart黄金账号gpt-image-2报价已读取，2K为0.15 Credits/张、充值100 Credits为10美元；人民币最高成本尚未核实，未启用生图。详见automation/data/ego-copy-fields-progress-20261102.json。
 
 同日新增辅助模型回执：visual_studio.model_json的读图、分镜、质检及文案候选/润色调用，在解析前按账号保存listing-responses/<回执ID>.json，记录响应ID、模型、choices、usage、时间、服务和用途，不保存请求头、密钥、提示词或参考图。解析失败、截断和非对象输出的错误包含回执ID；回执写入失败明确提示已收到模型响应，不自动重试。此改动保存已收到的JSON响应信封，不能恢复此前未保存的响应，也不把网络超时当作未计费。
 

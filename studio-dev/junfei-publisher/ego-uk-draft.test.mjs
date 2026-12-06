@@ -625,3 +625,21 @@ test('unverifiable copied source, ambiguous variants and missing UK facts stop b
   await assert.rejects(()=>prepareUkDraft({},f.input,r,async()=>{},{validate:mockSchemaValidation,read:async()=>f.copied,prepare:async()=>({meta:f.meta,prepared:makeUkInput(f.input,200,f.meta),ui:f.ui}),save:async()=>saves++}));assert.equal(saves,0);
  }
 });
+
+
+test('UK quarter zip retains supplier hash and marks weave as seller setting',()=>{
+ const f=fixture(),u=f.input;u.productId='QuarterZip';u.goods.sourceUrl='https://detail.1688.com/offer/1004202749956.html';
+ u.goods.description='Style: Stand-collar quarter-zip pullover\nMaterial: Polyester-based ribbed fabric';
+ u.publicationFacts={supplierModelNumber:'C448',boundSupplierSource:{sourceFactsSha256:'a'.repeat(64)}};
+ u.usPreparation={sweatshirtFacts:{source:'bound_supplier_quarter_zip_sweatshirt',productId:u.productId,sourceUrl:u.goods.sourceUrl,sourceFactsSha256:'a'.repeat(64),observedAt:'2026-12-05',supplierModel:'C448',humanReviewed:false,frozenStyle:'Stand-collar quarter-zip pullover',frozenMaterial:'Polyester-based ribbed fabric'}};
+ const m={...f.meta,product_type_name:'SWEATSHIRT',schema_content:structuredClone(f.meta.schema_content)};
+ m.schema_content.$defs.language_tag={default:'en_GB'};
+ for(const k of ['item_type_name','manufacturer','outer','weave_type'])m.schema_content.properties[k]={items:{properties:{value:{anyOf:[{type:'string'}]}}}};
+ const setting={source:'user_configured_defaults',value:'Knit',productId:u.productId,sourceUrl:u.goods.sourceUrl,schemaHash:m.hash,supplierVerified:false,scope:'missing_catalogue_attribute_only'};
+ u.ukPreparation={sweatshirtWeave:setting};const prepared=makeUkInput(u,'200',m);
+ const result=supplementUkRequiredAttributes({},u,m,prepared,{});
+ assert.equal(result.attributes.outer[0].material[0].value,'Synthetic');assert.equal(result.attributes.item_type_name[0].value,'Sweatshirt');
+ assert.equal(result.attributes.manufacturer[0].value,'Maker');assert.equal(result.attributes.weave_type[0].value,'Knit');
+ assert.equal(result.evidence.weave_type.supplierVerified,false);assert.ok(!result.attributes.batteries_required);
+ u.usPreparation.sweatshirtFacts.sourceFactsSha256='b'.repeat(64);assert.throws(()=>supplementUkRequiredAttributes({},u,m,prepared,{}),/同货源/);
+});

@@ -2,11 +2,80 @@ import base64
 import io
 import json
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request
 import aigocode_provider as relay
 import image_provider as images
+
+class RelayHTTPTransportTests(unittest.TestCase):
+    def setUp(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.server.received.append((self.command, dict(self.headers), b''))
+                if self.path == '/redirect':
+                    self.send_response(302)
+                    self.send_header('Location', self.server.redirect_target)
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{}')
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                self.server.received.append((self.command, dict(self.headers), body))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{}')
+
+            def log_message(self, *args):
+                pass
+
+        self.enterContext(patch('urllib.request.getproxies', return_value={}))
+        self.servers = []
+        for _ in range(2):
+            server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+            server.received = []
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(thread.join)
+            self.addCleanup(server.shutdown)
+            self.servers.append(server)
+        self.base = 'http://127.0.0.1:' + str(self.servers[0].server_port)
+        self.servers[0].redirect_target = 'http://127.0.0.1:' + str(self.servers[1].server_port) + '/target'
+
+    def test_application_identity_preserves_request_body_and_authentication(self):
+        request = Request(self.base + '/echo', data=b'test-only-body', headers={
+            'Authorization': 'Bearer test-only-key', 'Content-Type': 'application/octet-stream'})
+        with relay._open(request, timeout=3) as response:
+            self.assertEqual(response.status, 200)
+        method, headers, body = self.servers[0].received[0]
+        self.assertEqual(method, 'POST')
+        self.assertEqual(headers['User-Agent'], 'JunfeiWorkbench/1.0')
+        self.assertEqual(headers['Authorization'], 'Bearer test-only-key')
+        self.assertEqual(headers['Content-Type'], 'application/octet-stream')
+        self.assertEqual(body, b'test-only-body')
+
+    def test_explicit_caller_identity_is_preserved(self):
+        request = Request(self.base + '/echo', headers={'User-Agent': 'CallerApp/2.0'})
+        with relay._open(request, timeout=3) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(self.servers[0].received[0][1]['User-Agent'], 'CallerApp/2.0')
+
+    def test_redirect_still_does_not_forward_credentials(self):
+        request = Request(self.base + '/redirect', headers={'Authorization': 'Bearer test-only-key'})
+        with self.assertRaises(HTTPError) as result:
+            relay._open(request, timeout=3)
+        self.assertEqual(result.exception.code, 302)
+        result.exception.close()
+        self.assertEqual(len(self.servers[0].received), 1)
+        self.assertEqual(self.servers[1].received, [])
 
 class RelayTests(unittest.TestCase):
     def setUp(self):

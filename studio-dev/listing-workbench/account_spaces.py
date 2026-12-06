@@ -16,7 +16,6 @@ import time
 from urllib.parse import urlsplit
 import accounts
 import app_paths
-import secrets_store
 
 LOCK=threading.RLock()
 WORKERS={}
@@ -32,7 +31,7 @@ def legacy_owner():
 
 
 def needs_proxy(user,path):
-    return path not in ('/api/sellersprite/settings','/api/sellersprite/test') and not app_paths.WORKER_USER and bool(user) and user['id']!=legacy_owner() and (path.startswith('/uploads/') or path.startswith('/api/') and not path.startswith('/api/auth/'))
+    return not app_paths.WORKER_USER and bool(user) and user['id']!=legacy_owner() and (path.startswith('/uploads/') or path.startswith('/api/') and not path.startswith('/api/auth/'))
 
 
 def start(user_id):
@@ -50,7 +49,7 @@ def start(user_id):
         env=os.environ.copy()
         # Employee runtimes must never inherit server-owner API environment secrets.
         for name in ('DEEPSEEK_API_KEY','APIMART_API_KEY','SELLERSPRITE_MCP_KEY','OPENAI_API_KEY','OPENAI_BASE_URL'):env.pop(name,None)
-        env.update(JUNFEI_SHARED_CREDENTIALS=str(secrets_store.ROOT),JUNFEI_ACCOUNTS_DB=str(accounts.DB),JUNFEI_ACCOUNT_DATA=str(root),JUNFEI_WORKER_USER=str(user_id),JUNFEI_INTERNAL_TOKEN=token,JUNFEI_PARENT_PID=str(os.getpid()))
+        env.update(JUNFEI_ACCOUNTS_DB=str(accounts.DB),JUNFEI_ACCOUNT_DATA=str(root),JUNFEI_WORKER_USER=str(user_id),JUNFEI_INTERNAL_TOKEN=token,JUNFEI_PARENT_PID=str(os.getpid()))
         env['JUNFEI_LIBRARY_ROOT']=str(app_paths.DATA)
         log=open(root/'runtime.log','ab')
         command = [sys.executable, '--account-runtime'] if getattr(sys, 'frozen', False) else [sys.executable, str(app_paths.APP/'account_runtime.py')]
@@ -71,7 +70,7 @@ def start(user_id):
 def proxy(handler,user):
     item=start(user['id']);length=int(handler.headers.get('Content-Length','0'))
     path=urlsplit(handler.path).path
-    limit=64*1024*1024 if path=='/api/state' else 16*1024*1024
+    limit=app_paths.STATE_BODY_LIMIT if path=='/api/state' else 16*1024*1024
     if length<0 or length>limit:return handler.reply(413,{'error':'请求超过大小限制'})
     payload=handler.rfile.read(length) if length else None
     headers={k:v for k,v in handler.headers.items() if k.lower() not in ('connection','transfer-encoding','x-junfei-internal','content-length')}

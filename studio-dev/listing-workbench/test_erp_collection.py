@@ -31,6 +31,23 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):erp.owned(3,job['id'])
         self.assertEqual(erp.owned(2,job['id'])['accountId'],2)
 
+    def test_supplier_check_blocks_new_draft_but_keeps_original_unknown_available(self):
+        data = {'productId': 'P', 'destinationId': 'store'}
+        with patch.object(erp, 'destinations', return_value=[self.destination]), patch.object(erp.threading, 'Thread') as worker:
+            self.product['selectionHandoff'] = {'schemaVersion': 1}
+            with self.assertRaisesRegex(ValueError, '货源规格待核对'):
+                erp.start(2, self.workspace, data)
+            worker.assert_not_called()
+            handoff = self.product.pop('selectionHandoff')
+            original = erp.start(2, self.workspace, data)
+            job = erp.owned(2, original['id'])
+            job.update(status='needs_reconciliation', draftId='123')
+            erp.persist(job)
+            self.product['selectionHandoff'] = handoff
+            reused = erp.start(2, self.workspace, data)
+            self.assertEqual((reused['id'], reused['draftId']), (original['id'], '123'))
+            worker.assert_called_once()
+
     def test_uncertain_result_is_not_retried_or_recreated(self):
         with patch.object(erp,'destinations',return_value=[self.destination]),patch.object(erp.threading,'Thread') as thread:
             result=erp.start(2,self.workspace,{'productId':'P','destinationId':'store'})

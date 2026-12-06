@@ -17,22 +17,26 @@ def number(value, label, positive=False):
         raise ValueError(label+'无效') from None
 
 
-def calculate(policy, cost, weight, dimensions, rate, handling, surcharge, other):
+def calculate(policy, cost, weight, dimensions, rate, handling, surcharge, other, *, billing_basis='volumetric_or_actual'):
     cost=number(cost,'采购价',True);weight=number(weight,'包装重量',True)
-    dims=[number(x,'包装尺寸',True) for x in dimensions]
-    if len(dims)!=3: raise ValueError('包装长宽高必须完整')
-    divisor=number(policy.get('volumetric_divisor'),'体积系数',True)
+    if billing_basis not in ('actual_weight','volumetric_or_actual'):raise ValueError('计费重政策无效')
+    volume=None
+    if billing_basis!='actual_weight':
+        dims=[number(x,'包装尺寸',True) for x in (dimensions or [])]
+        if len(dims)!=3: raise ValueError('包装长宽高必须完整')
+        divisor=number(policy.get('volumetric_divisor'),'体积系数',True)
+        volume=dims[0]*dims[1]*dims[2]/divisor
     fx=number(policy.get('exchange_rate_cny_per_usd'),'汇率',True)
     fee=number(policy.get('platform_fee_rate'),'佣金')
     markup=number(policy.get('cost_markup_rate'),'成本加价率')
     if fee >= 1: raise ValueError('佣金必须小于100%')
-    volume=dims[0]*dims[1]*dims[2]/divisor
-    billed=max(weight,volume)
+    billed=weight if billing_basis=='actual_weight' else max(weight,volume)
     freight=billed*number(rate,'公斤价')+number(handling,'处理费')+number(surcharge,'附加费')
     total=cost+freight+number(other,'其他费用')
     price=(total*(1+markup)/(fx*(1-fee))).quantize(Decimal('.01'),rounding=ROUND_CEILING)
-    return {k:str(v) for k,v in {'volumetricKg':volume,'chargeableKg':billed,
-        'freightRmb':freight,'totalCostRmb':total,'priceUsd':price}.items()}
+    return {**{k:str(v) for k,v in {'chargeableKg':billed,
+        'freightRmb':freight,'totalCostRmb':total,'priceUsd':price}.items()},
+        'volumetricKg':None if volume is None else str(volume),'billingBasis':billing_basis}
 
 
 def policy():
@@ -56,36 +60,47 @@ def estimate(product, market, count=1):
     match=re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*(g|gram|grams|克|kg|千克)\s*',str(product.get('packageWeight') or ''),re.I)
     if not match: raise ValueError('缺少带单位包装重量')
     weight=number(match[1],'包装重量',True)/(1 if match[2].lower() in ('kg','千克') else 1000)
+    basis=config.get('apparel_billing_basis','volumetric_or_actual')
+    if basis not in ('actual_weight','volumetric_or_actual'):raise ValueError('服装计费重政策无效')
+    actual_apparel=False
+    if basis=='actual_weight':
+        from garment_auto import category
+        actual_apparel=category(product)!='auto'
+    basis='actual_weight' if actual_apparel else 'volumetric_or_actual'
     observation=product.get('supplierPackageObservation') or {}
+    dims=None
     if observation.get('adoptedAsPackageWeight') is True:
         if observation.get('sourceUrl')!=product.get('sourceUrl') or number(observation.get('weightG'),'货源重量',True)!=weight*1000:
             raise ValueError('货源包装记录与当前产品不同')
-        dims=[observation.get(k) for k in ('lengthCm','widthCm','heightCm')]
-    else:
+        if not actual_apparel:dims=[observation.get(k) for k in ('lengthCm','widthCm','heightCm')]
+    elif not actual_apparel:
         match=re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*cm\s*',str(product.get('packageDimensions') or ''),re.I)
         if not match: raise ValueError('缺少明确包装长宽高cm；不猜折叠尺寸')
         dims=list(match.groups())
     candidates=[]
     rate_root=app_paths.APP/'data/logistics'
-    for channel in config.get('preferred_channels',{}).get(market,[]):
+    channels=config.get('preferred_channels',{}).get(market,[])
+    if actual_apparel:channels=config.get('preferred_channels_by_product_type',{}).get('apparel',{}).get(market,channels)
+    for channel in channels:
         filename,code=channel.split('|',1)
         if Path(filename).name!=filename: raise ValueError('报价路径无效')
         raw=(rate_root/filename).read_bytes();table=json.loads(raw)
         for row in table.get('records',[]):
             if row.get('country_code')!=market or row.get('channel_code')!=code: continue
-            result=calculate(config,cost,weight,dims,row.get('first_freight'),row.get('handling_fee'),scenario.get('surcharge_rmb'),scenario.get('other_costs_rmb'))
+            result=calculate(config,cost,weight,dims,row.get('first_freight'),row.get('handling_fee'),scenario.get('surcharge_rmb'),scenario.get('other_costs_rmb'),billing_basis=basis)
             grams=(Decimal(result['chargeableKg'])*1000).to_integral_value(rounding=ROUND_CEILING)
             if not number(row.get('start_weight'),'起始档位')<=grams<=number(row.get('end_weight'),'结束档位'): continue
             candidates.append({**result,'channel':channel,'channelName':row.get('channel_name'),
                 'sourceRow':row.get('source_row'),'sourceDate':table.get('source_header'),
                 'quoteSha256':hashlib.sha256(raw).hexdigest(),'rateRmbKg':str(row['first_freight']),
                 'handlingRmb':str(row['handling_fee']),'costRmb':str(cost),
-                'weightKg':str(weight),'dimensionsCm':list(map(str,dims)),
+                'weightKg':str(weight),'dimensionsCm':None if dims is None else list(map(str,dims)),
+                'billingBasisAuthorization':config.get('apparel_billing_authorization') if actual_apparel else None,
                 'policy':{k:config[k] for k in ('exchange_rate_cny_per_usd','platform_fee_rate','cost_markup_rate','volumetric_divisor')},
                 'scope':'draft_estimate_only','finalPriceVerified':False,
                 'assumptions':scenario,'warnings':[
                     '仅按已提供报价表估算，报价日期不代表当前有效期。',
                     '附加费及其他费用按明确的基础情景计算，不代表实际费用为零。',
                     '未证明实际折叠尺寸、渠道尺寸限制、最低计费、进位、税费和燃油费；不是承运或利润保证。']})
-    if not candidates: raise ValueError('包装计费重没有匹配已配置普货渠道的报价档位')
+    if not candidates: raise ValueError('包装计费重没有匹配已配置渠道的报价档位')
     return min(candidates,key=lambda x:(Decimal(x['freightRmb']),x['channel']))

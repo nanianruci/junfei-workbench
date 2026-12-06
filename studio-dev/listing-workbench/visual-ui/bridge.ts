@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import type {CreativeSets,Job,Plan} from './types';
+import type {AplusSettings,CreativeSets,Job,Plan} from './types';
 type Notify=(tone:'success'|'warn'|'error'|'info',message:string)=>void;
 export interface BridgeContext {productId:string;name:string;market:string;prepare:()=>Promise<void>;listing:Record<string,string>}
 declare global {interface Window {junfeiStudioContext?:BridgeContext;JunfeiVisual?:{mount:(element:HTMLElement,context:BridgeContext)=>void;unmount:()=>void};}}
@@ -16,7 +16,7 @@ export function useBridge(context:BridgeContext,notify:Notify){
  const refresh=async()=>{const d=await request('view?productId='+encodeURIComponent(context.productId));setCreativeSets(d.sets);setJobs(d.jobs);setRenderJobs(d.renderJobs);setInsightVersion(d.materialInsightVersion||'');setAutomaticProductSource(d.automaticProductSource===true);return d;};
  useEffect(()=>{let alive=true;const tick=async()=>{try{const d=await request('view?productId='+encodeURIComponent(context.productId));if(!d.sets||!d.jobs||!d.renderJobs)throw Error('视觉记录格式不完整，请重新读取');if(alive){setCreativeSets(old=>{if(dirty.current || saving.current)return old;return d.sets});setJobs(d.jobs);setRenderJobs(d.renderJobs);setInsightVersion(d.materialInsightVersion||'');setAutomaticProductSource(d.automaticProductSource===true);setLoadError('')}}catch(error){if(alive)setLoadError((error as Error).message)}finally{if(alive)setLoading(false)}};void tick();const timer=setInterval(tick,5000);fetch('/api/image/settings').then(r=>r.json()).then(d=>{if(alive&&Array.isArray(d.models)){setModels(d.models);if(d.models.length)setModel(d.models.includes('gpt-image-2')?'gpt-image-2':d.models[0])}}).catch(()=>{});return()=>{alive=false;clearInterval(timer)};},[context.productId,readAttempt]);
  async function action(name:string,data:Record<string,unknown>){try{if(loading||loadError)throw Error('请先成功读取已有视觉记录，再执行制作操作');const result=await request(name,{productId:context.productId,...data});await refresh();return result;}catch(error){notify('error',(error as Error).message);throw error;}}
- const runPlan=async(params:{target_count:number;deliverable:string;visual_tone:string;language:string;brief:string})=>{
+ const runPlan=async(params:{target_count:number;deliverable:string;visual_tone:string;language:string;brief:string;aplusSettings?:AplusSettings})=>{
   if(automaticProductSource===false){notify('warn','请重启工作台服务以启用自动取图');return;}
   if(!confirm('工作台优先使用商品白底图，缺少时使用已核对的本款 ASIN 主图。AI 将识别商品并策划整套分镜。策划使用模型额度，图片生成需另行确认。重新策划会创建新版本并保留历史，是否继续？'))return;
   try{await context.prepare()}catch(error){notify('error',(error as Error).message);return;}

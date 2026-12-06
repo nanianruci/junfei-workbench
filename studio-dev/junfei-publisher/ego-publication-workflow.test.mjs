@@ -200,3 +200,14 @@ test('observation reports partial evidence by station and still reads the other 
  assert.deepEqual(events,['US','GB']);assert.equal(saved.at(-1).usPublish.onlineReadback.publishId,'11');
  assert.equal(saved.at(-1).ukPublish.latestObservation.failed,true);assert.equal(saved.at(-1).allOnline,false);
 });
+
+
+test('fully schema-verified UK draft resumes publication without replaying copy or preparation',async()=>{
+ const i=input(),events=[],r={usPublish:{publishId:'11',phase:'publishing_verified'},ukCopy:{draftId:'33',phase:'copy_verified'},
+  ukPrepare:{draftId:'33',phase:'uk_draft_verified',urls:{},schemaValidationAfterSave:{passed:true,checkedCount:2,schemaHash:'gb-schema'},
+   preparedInput:{...i,store:'Exact UK',destination:{countryCode:'GB',draftId:'33',destinationId:'uk-target',schemaHash:'gb-schema'}}},ukPublish:{}};
+ const a=adapters(events);a.copy=async()=>assert.fail('recopy verified original');a.prepareUk=async()=>assert.fail('reprepare verified original');
+ await runPublicationWorkflow({},i,r,async()=>{},{phase:'uk',adapters:a});assert.deepEqual(events,['publish-GB']);
+ r.ukPublish={};r.ukPrepare.preparedInput.sha256='foreign';events.length=0;
+ await assert.rejects(()=>runPublicationWorkflow({},i,r,async()=>{},{phase:'uk',adapters:a}),/冻结快照/);assert.deepEqual(events,[]);
+});

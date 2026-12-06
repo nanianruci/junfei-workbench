@@ -1,0 +1,29 @@
+"""Compile evidence-backed Brown supplementary shots through the project renderer."""
+from pathlib import Path
+import copy,hashlib,json,sys
+ROOT=Path(__file__).resolve().parent.parent
+sys.path.insert(0,str(ROOT/'listing-workbench'))
+import ivyea_pipeline
+original=json.loads((ROOT/'outputs/apimart-brown-test-plan-20261105.json').read_text(encoding='utf-8'))
+project=copy.deepcopy(original['project']);plan=project['uiPlan']
+plan['creative_brief']='Create a coherent Amazon apparel gallery using only the observed brown cardigan. Product fidelity overrides aesthetics. No invented material composition, performance, size measurements, hidden construction, pockets or unseen rear views. Each shot answers a distinct buyer question. Styling items are not included. Added artwork text must match the supplied English copy exactly.'
+plan['product_profile']['fidelity_anchors'][2]='Preserve every visible button, buttonhole and the partly open lower placket in the same relative positions; do not infer or add hidden buttons.'
+plan['product_profile']['uncertainties'].append('The source does not establish an exact total fastener count; preserve visible arrangement without a count claim.')
+shots=[
+ ('Brown-生活场景图','lifestyle','human_context','How does the front silhouette look in an everyday outfit?','The original shows a front-facing worn cardigan with long sleeves and an open lower placket.','Everyday Layering','A V-neck cardigan for your everyday outfit.','A calm sunlit cafe interior, full cardigan visible on an adult wearer with the same front orientation and simple ivory underlayer and denim skirt styling. Background objects remain soft and secondary.','Keep all cardigan edges, both sleeve cuffs and the hem inside the frame. Natural standing front pose; no hands touching unseen garment pockets.'),
+ ('Brown-V领细节图','detail','detail_macro','What does the neckline look like?','A V-shaped neckline and ribbed border are visible in the supplier original.','V-Neck Design','A ribbed border frames the neckline.','Editorial two-panel composition: a large faithful neckline detail and a smaller complete front garment view, on warm ivory with restrained typography.','Macro may crop to the neckline but the companion view must include the whole cardigan. Preserve the original angle and opening, no necklace or new label.'),
+ ('Brown-纽扣前襟图','detail','detail_macro','How is the front styled?','Visible dark round fasteners and buttonholes follow a ribbed placket with a partly open lower front.','Button-Front Detail','Dark buttons along a ribbed placket.','An editorial close-up of the original visible placket with a full front-view inset, using the same warm ivory design system.','Copy visible fasteners and buttonholes exactly; never replace a buttonhole with a button. Do not show an invented fully fastened configuration.'),
+ ('Brown-袖口细节图','detail','detail_macro','What finishes the sleeves?','The original shows long sleeves ending in ribbed cuffs.','Ribbed Cuffs','A defined finish to the long sleeves.','A faithful close-up of one visible ribbed sleeve cuff beside a complete front garment view. Clean warm ivory background and ample text space.','Keep original rib width, cuff length and sleeve volume. No elastic recovery demonstration, stretch measurements or performance diagrams.'),
+ ('Brown-针织纹理图','detail','detail_macro','What surface texture can I see?','The supplier photograph shows a fuzzy-looking textured brown knit surface.','Textured Knit','Visible texture in a solid brown design.','A polished texture composition: one restrained close-up of the visible front knit and a complete garment context view; brown remains unchanged.','Keep knit scale and fuzz density close to the source. Do not invent exact fibers, a weave cross-section, warmth symbols or microscopic structures.'),
+ ('Brown-下摆轮廓图','hero_feature','poster_hero','How does the cardigan finish at the hem?','The original shows ribbed hem trim, a relaxed front drape and an open lower placket.','Ribbed Hem Finish','A defined edge around the relaxed silhouette.','A refined full front-view editorial garment portrait with a small hem-detail inset, using a light neutral background and restrained headline.','Preserve original hem length, width and drape; all garment edges visible in the main view. No size measurements, new pockets or alternate rear view.')
+]
+plan['images']=[];requests=[]
+for index,(slot,kind,layout,question,evidence,headline,subline,concept,camera) in enumerate(shots):
+ image={'shot_type':kind,'layout':layout,'size':'2048x2048','product_presence':'hero','text_on_image':True,'text_zone':'top-left','headline':headline,'subline':subline,'buyer_question':question,'evidence':evidence,'visual_concept':concept,'camera_direction':camera,'product_treatment':'Preserve the exact brown cardigan, visible front silhouette, all fasteners and holes, sleeve proportions and knit appearance. Image 1 is the supplier identity reference. Image 2 is the previously generated main used only for styling consistency, never as evidence overriding image 1. Never invent unseen details.'}
+ plan['images'].append(image)
+ request={'productId':original['request']['productId'],'slot':slot,'model':'gpt-image-2','size':'1:1','resolution':'2K','prompt':ivyea_pipeline.compile_project(project,index),'references':['/uploads/9c2185bd3c73497eb57f6cb501daced7.jpg','/uploads/92d07f5d37474850bdf4c9457afde51a.png']}
+ requests.append(request)
+output={'accountId':1,'source':original['source'],'sourceSha256':original['sha256'],'planningMethod':'Codex evidence-grounded storyboard; Ivyea deterministic compiler','project':project,'requests':requests,'productionApproved':False,'maximumAdditionalBudgetFen':78}
+path=ROOT/'outputs/brown-gallery-plan-20261105.json'
+with path.open('x',encoding='utf-8') as stream:json.dump(output,stream,ensure_ascii=False,indent=2)
+print(json.dumps({'path':str(path),'shots':len(requests),'maximumAdditionalBudgetFen':78}))

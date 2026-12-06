@@ -6,11 +6,11 @@ const path=require('node:path'),{spawnSync}=require('node:child_process');
 // the observed header, menu hierarchy, seller boundary and exact country rows.
 const observedMarkup=String.raw`<div class="dropdown-account-switcher account-switcher-root">
  <div class="dropdown-account-switcher-header dropdown-account-switcher-header-expanded" role="button" tabindex="0" aria-expanded="true">
-  <div class="dropdown-account-switcher-header-label"><span class="dropdown-account-switcher-header-label-global">Example Store</span><span class="dropdown-account-switcher-header-label-divider"></span><span class="dropdown-account-switcher-header-label-regional dropdown-account-switcher-header-label-regional-child">德国</span></div>
+  <div class="dropdown-account-switcher-header-label"><span class="dropdown-account-switcher-header-label-global">ExampleStore</span><span class="dropdown-account-switcher-header-label-divider"></span><span class="dropdown-account-switcher-header-label-regional dropdown-account-switcher-header-label-regional-child">德国</span></div>
  </div>
  <div class="dropdown-account-switcher-list-pointer-area"><div class="dropdown-account-switcher-list-arrow"></div><div class="dropdown-account-switcher-list"><div class="dropdown-account-switcher-list-content-wrapper">
   <div class="dropdown-account-switcher-list-header">切换账户</div><div class="dropdown-account-switcher-list-scrollable">
-   <div class="dropdown-account-switcher-list-item" tabindex="0" title="Example Store"><span class="core-icon-normal dropdown-account-switcher-list-item-icon dropdown-account-switcher-list-item-icon-expanded"></span><div class="dropdown-account-switcher-list-item-label dropdown-account-switcher-list-item-label-expanded">Example Store</div></div>
+   <div class="dropdown-account-switcher-list-item" tabindex="0" title="ExampleStore"><span class="core-icon-normal dropdown-account-switcher-list-item-icon dropdown-account-switcher-list-item-icon-expanded"></span><div class="dropdown-account-switcher-list-item-label dropdown-account-switcher-list-item-label-expanded">ExampleStore</div></div>
    <div class="dropdown-account-switcher-list-item dropdown-account-switcher-list-item-indented" tabindex="0" title="美国"><img src="https://d1uznvntk80v7s.cloudfront.net/flags/us.svg" class="kat-flag dropdown-account-switcher-list-item-country-flag" alt="" aria-hidden="true" data-test="country-flag-US"><div class="dropdown-account-switcher-list-item-label">美国</div></div>
    <div class="dropdown-account-switcher-list-item dropdown-account-switcher-list-item-indented" tabindex="0" title="英国"><img src="https://d1uznvntk80v7s.cloudfront.net/flags/gb.svg" class="kat-flag dropdown-account-switcher-list-item-country-flag" alt="" aria-hidden="true" data-test="country-flag-GB"><div class="dropdown-account-switcher-list-item-label">英国</div></div>
    <div class="dropdown-account-switcher-list-item dropdown-account-switcher-list-item-indented" tabindex="0" title="德国"><img src="https://d1uznvntk80v7s.cloudfront.net/flags/de.svg" class="kat-flag dropdown-account-switcher-list-item-country-flag" alt="" aria-hidden="true" data-test="country-flag-DE"><div class="dropdown-account-switcher-list-item-label">德国</div><span class="core-icon-normal dropdown-account-switcher-list-item-selected-icon"></span></div>
@@ -39,7 +39,7 @@ print(json.dumps({'script':script,'dom':p.root},ensure_ascii=False))
 const parsed=spawnSync(process.env.PYTHON||'python',['-X','utf8','-c',extract,
  path.join(__dirname,'ziniao_market.py'),observedMarkup],{encoding:'utf8'});
 assert.equal(parsed.status,0,parsed.stderr);
-const production=JSON.parse(parsed.stdout),base={seller:'Example Store',country:'英国',flag:'GB',origin:'https://sellercentral.amazon.co.uk'};
+const production=JSON.parse(parsed.stdout),base={seller:'ExampleStore',country:'英国',flag:'GB',origin:'https://sellercentral.amazon.co.uk'};
 
 function matchesCompound(element,selector){
  if(selector===':scope')return true;
@@ -89,7 +89,7 @@ function fixture(){
  f.header=f.root.querySelector('.dropdown-account-switcher-header');f.global=f.header.querySelector('.dropdown-account-switcher-header-label-global');
  f.region=f.header.querySelector('.dropdown-account-switcher-header-label-regional');
  f.rows=f.root.querySelectorAll('.dropdown-account-switcher-list-item');f.uk=f.rows.find(row=>row.getAttribute('title')==='英国');
- f.owner=f.rows.find(row=>row.getAttribute('title')==='Example Store');
+ f.owner=f.rows.find(row=>row.getAttribute('title')==='ExampleStore');
  f.flag=f.uk.querySelector('img[data-test="country-flag-GB"]');
  assert.ok(f.root&&f.header&&f.global&&f.uk&&f.owner&&f.flag,'fixture must derive the real observed UK row and seller');
  f.document.elementFromPoint=()=>f.overlay?{}:f.hitTarget;
@@ -106,7 +106,7 @@ function refused(change,reason,action='click'){
  assert.equal(f.clicked.length,0,'guard rejection must not click any control');return result;
 }
 
-test('actual production script inspects the real Example Store UK row and clicks only that row once',()=>{
+test('actual production script inspects the real ExampleStore UK row and clicks only that row once',()=>{
  const f=fixture(),inspected=f.run();assert.equal(inspected.ok,true);assert.equal(inspected.stage,'ready');assert.equal(inspected.clicked,false);
  assert.equal(inspected.selector,'.dropdown-account-switcher.account-switcher-root .dropdown-account-switcher-list-item[title="英国"]');
  assert.equal(f.clicked.length,0);assert.equal(f.uk.scrolls,1);
@@ -135,7 +135,7 @@ test('wrong domain, authentication fields and wrong seller reject before input',
 
 test('ambiguous visible roots headers and UK candidates never trigger a click',()=>{
  refused(f=>f.document.nodes.push(new Element(production.dom.children[0],f.document,f)),'ambiguous_header');
- refused(f=>f.root.nodes.push(new Element({tag:'div',attrs:{class:'dropdown-account-switcher-header'},children:['Example Store 德国']},f.root,f)),'ambiguous_header');
+ refused(f=>f.root.nodes.push(new Element({tag:'div',attrs:{class:'dropdown-account-switcher-header'},children:['ExampleStore 德国']},f.root,f)),'ambiguous_header');
  refused(f=>{const clone=new Element({tag:'div',attrs:{...f.uk.attrs},children:['英国']},f.uk.parentElement,f);f.uk.parentElement.nodes.push(clone);},'ambiguous_market');
 });
 
@@ -151,7 +151,7 @@ test('disabled hidden unregistered or structurally changed market rows refuse in
  refused(f=>f.uk.nodes.push(new Element({tag:'img',attrs:{'data-test':'country-flag-GB'},children:[]},f.uk,f)),'flag_mismatch');
 });
 
-test('nearest same-level seller boundary must be Example Store rather than another expanded account',()=>{
+test('nearest same-level seller boundary must be ExampleStore rather than another expanded account',()=>{
  refused(f=>{const parent=f.uk.parentElement,index=parent.nodes.indexOf(f.uk);parent.nodes.splice(index,0,new Element({tag:'div',attrs:{class:'dropdown-account-switcher-list-item',title:'Other Seller'},children:['Other Seller']},parent,f));},'seller_mismatch');
 });
 

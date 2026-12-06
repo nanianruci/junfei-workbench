@@ -93,9 +93,9 @@ render=function(){
   for(const el of [...main.children]){
    if(el===titlebar)continue;
    if(el.contains(grid)){el.hidden=step!=='copy';if(el.tagName==='DETAILS')el.open=true;continue}
-   const productPanel=el.matches('[data-workspace-panel="product"]')||el.querySelector('[data-workspace-panel="product"],#competitorAsins')||/来源链接/.test(el.querySelector('summary')?.textContent||'');
+   const productPanel=el.matches('[data-workspace-panel="product"]')||el.querySelector('[data-workspace-panel="product"],#competitorMarket')||/来源链接/.test(el.querySelector('summary')?.textContent||'');
    el.hidden=step==='product'?!productPanel:step==='copy'?productPanel:true;
-   if(step==='product'&&productPanel&&el.tagName==='DETAILS')el.open=Boolean(el.querySelector('#competitorAsins'));
+   if(step==='product'&&productPanel&&el.tagName==='DETAILS')el.open=Boolean(el.querySelector('#competitorMarket'));
   }
   if(facts)facts.hidden=step!=='product';if(editor)editor.hidden=step!=='copy';if(grid)grid.style.gridTemplateColumns='minmax(0,1fr)';
   if(step==='product'&&facts){const area=document.createElement('section');area.className='workspace-section wb-facts';area.innerHTML=`<h2>产品资料</h2><p class="sub">1688 提供本产品材质、采购价、尺寸、重量和包装资料；竞品 ASIN 仅用于关键词、文案策略和评论洞察。生成前核对供应商资料，缺失项不推断。</p><div class="wb-fact-list">${[['style','款式'],['material','材质'],['dimensions','产品尺寸'],['purchasePrice','采购价'],['packageDimensions','包装尺寸'],['productWeight','产品净重'],['packageWeight','包装毛重'],['packageContents','包装内容'],['features','卖点 / 使用场景'],['sourceUrl','货源链接']].map(([key,label])=>`<div><span>${label}</span><p>${esc(p[key]||'待补充')}</p></div>`).join('')}</div><div class="actions"><button class="link" id="wbEditFacts">编辑资料与变体</button></div>`;titlebar.after(area);area.querySelector('#wbEditFacts').onclick=editFacts}
@@ -119,19 +119,50 @@ render=function(){
 // Review collection and evidence-grounded buyer insights in the product workflow.
 const renderBeforeBuyerInsights=render;
 render=function(){renderBeforeBuyerInsights();if(view!=='listing'||listingWorkspaceStep!=='product')return;mountBuyerInsights()};
-function mountBuyerInsights(initialMarket){
- const p=product(),main=document.querySelector('.wb-main');if(!p||!main)return;
- const panel=document.createElement('section');panel.className='panel box';panel.style.marginBottom='20px';panel.innerHTML='<h2>买家评论与洞察</h2><p style="margin:12px 0">通过卖家精灵读取竞品评论，分析买家痛点、好评卖点、使用场景和改进机会。上方一键按钮可联合获取和分析关键词、评论；这里保留单独重取和重试入口。</p><div class="actions"><label>评论来源站点 <select id="reviewMarket" aria-label="评论来源站点"></select></label></div><label class="field"><span>竞品 ASIN（最多 5 个）</span><textarea id="reviewAsins" aria-label="评论竞品 ASIN" placeholder="每行一个 ASIN，也可直接使用上方竞品挖词的 ASIN" style="min-height:75px"></textarea></label><div class="actions"><button class="btn" id="useResearchAsins">使用竞品挖词的 ASIN</button><button class="btn" id="fetchBuyerReviews">单独重取评论</button><button class="btn" id="analyseBuyerReviews">单独重试评论分析</button></div><p role="status" id="buyerReviewStatus" style="margin:16px 0"></p><div id="buyerInsightsResult"></div>';
- main.append(panel);const site=panel.querySelector('#reviewMarket'),input=panel.querySelector('#reviewAsins'),status=panel.querySelector('#buyerReviewStatus'),result=panel.querySelector('#buyerInsightsResult'),fetchButton=panel.querySelector('#fetchBuyerReviews'),analyseButton=panel.querySelector('#analyseBuyerReviews');
- site.innerHTML=competitorMarketplaces.filter(([code])=>sellerSpriteSupportedMarkets.has(code)).map(([code,name])=>`<option value="${code}">${name}站 · ${code}</option>`).join('');site.value=initialMarket||market;
+function mountBuyerInsights(main=document.querySelector('.wb-main')){
+ const p=product();if(!p||!main)return;
+ const panel=document.createElement('section');panel.className='panel box';panel.style.marginBottom='20px';panel.innerHTML='<h2>已存评论与洞察</h2><div class="actions"><label>评论来源站点 <select id="reviewMarket"></select></label><button class="btn" id="analyseBuyerReviews">分析已存评论</button></div><p role="status" id="buyerReviewStatus" style="margin:16px 0"></p><div id="buyerInsightsResult"></div>';
+ main.append(panel);
+ const site=panel.querySelector('#reviewMarket'),status=panel.querySelector('#buyerReviewStatus'),result=panel.querySelector('#buyerInsightsResult'),analyseButton=panel.querySelector('#analyseBuyerReviews');
+ const markets=new Map(competitorMarketplaces);
+ for(const code of new Set([market,...Object.keys(p.reviewResearch||{})])){
+  site.add(new Option((markets.get(code)||code)+'站 · '+code,code));
+ }
+ site.value=market;
  let busy=false;
  function current(){return p.reviewResearch?.[site.value]}
- function draw(){const report=current();input.value=report?.input||p.competitorResearch?.[site.value]?.input||'';result.replaceChildren();analyseButton.disabled=!report?.samples?.length||busy;if(!report){status.textContent='尚未获取该站点评论。每个 ASIN 最多两次查询，各取 1–3 星和 4–5 星第 1 页 30 条。';return}status.textContent=`已保存 ${report.samples?.length||0} 条去重评论样本 · ${report.market} 站 · ${report.fetchedAt?new Date(report.fetchedAt).toLocaleString('zh-CN'):''}`;const note=document.createElement('p');note.className='notice';note.textContent=report.limitation||'';result.append(note);if(report.supplement){const extra=document.createElement('p');extra.textContent='补充评论参考 '+report.supplement.asin+' · 父体 '+report.supplement.parentAsin+' · 销售排名 #'+report.supplement.rank+' · '+report.supplement.structureEvidence;result.append(extra)}for(const source of report.sources||[]){const row=document.createElement('p');row.textContent=source.asin+' · '+source.count+' 条 · '+(source.error||'查询完成');result.append(row)}
- const analysis=report.analysis;if(analysis){const warning=document.createElement('p');warning.className='notice';warning.textContent=analysis.warning;result.append(warning);for(const [category,title]of [['pain_point','买家痛点 / 差评原因'],['positive','好评卖点'],['use_case','使用场景'],['improvement','改进与表达机会']]){const themes=(analysis.themes||[]).filter(t=>t.category===category);if(!themes.length)continue;const section=document.createElement('section');section.style.margin='20px 0';const h=document.createElement('h3');h.textContent=title;section.append(h);for(const theme of themes){const item=document.createElement('details');item.style.margin='12px 0';const summary=document.createElement('summary');summary.textContent=theme.title;item.append(summary);const suggestion=document.createElement('p');suggestion.textContent=theme.recommendation;suggestion.style.margin='12px 0';item.append(suggestion);for(const id of theme.evidenceIds){const sample=report.samples.find(s=>s.id===id);if(!sample)continue;const quote=document.createElement('blockquote');quote.style.cssText='border-left:3px solid #b3c7e0;padding:10px 14px;white-space:pre-wrap;margin:10px 0;background:#f7f9fd';quote.textContent=`${id} · ${sample.asin} · ${sample.rating||'未返回'} 星\n${sample.title}\n${sample.text}`;item.append(quote)}section.append(item)}result.append(section)}}
+ function draw(){const report=current();result.replaceChildren();analyseButton.disabled=!report?.samples?.length||busy;if(!report){status.textContent='该站点没有已保存的评论。可从产品档案导入选品资料包。';return}status.textContent=`已保存 ${report.samples?.length||0} 条去重评论样本 · ${report.market} 站 · ${report.fetchedAt?new Date(report.fetchedAt).toLocaleString('zh-CN'):''}`;const note=document.createElement('p');note.className='notice';note.textContent=report.limitation||'';result.append(note);if(report.supplement){const extra=document.createElement('p');extra.textContent='补充评论参考 '+report.supplement.asin+' · 父体 '+report.supplement.parentAsin+' · 销售排名 #'+report.supplement.rank+' · '+report.supplement.structureEvidence;result.append(extra)}for(const source of report.sources||[]){const row=document.createElement('p');row.textContent=source.asin+' · '+(source.count??source.returned??'未获取')+' 条 · '+(source.error||'查询完成');result.append(row)}
+ const analysis=report.analysis;if(analysis){const warning=document.createElement('p');warning.className='notice';warning.textContent=analysis.warning;result.append(warning);for(const [category,title]of [['pain_point','买家痛点 / 差评原因'],['positive','好评卖点'],['use_case','使用场景'],['improvement','改进与表达机会']]){const themes=(analysis.themes||[]).filter(t=>t.category===category);if(!themes.length)continue;const section=document.createElement('section');section.style.margin='20px 0';const h=document.createElement('h3');h.textContent=title;section.append(h);for(const theme of themes){const item=document.createElement('details');item.style.margin='12px 0';const summary=document.createElement('summary');summary.textContent=theme.title;item.append(summary);const suggestion=document.createElement('p');suggestion.textContent=theme.recommendation;suggestion.style.margin='12px 0';item.append(suggestion);for(const id of theme.evidenceIds){const sample=(report.samples||[]).find(s=>s.id===id);if(!sample)continue;const quote=document.createElement('blockquote');quote.style.cssText='border-left:3px solid #b3c7e0;padding:10px 14px;white-space:pre-wrap;margin:10px 0;background:#f7f9fd';quote.textContent=`${id} · ${sample.asin} · ${sample.rating||'未返回'} 星\n${sample.title}\n${sample.text}`;item.append(quote)}section.append(item)}result.append(section)}}
  const originals=document.createElement('details');const label=document.createElement('summary');label.textContent='查看全部已获取评论（'+(report.samples?.length||0)+' 条）';originals.append(label);for(const sample of report.samples||[]){const block=document.createElement('p');block.style.cssText='white-space:pre-wrap;margin:16px 0';block.textContent=`${sample.id} · ${sample.asin} · ${sample.rating||'未返回'} 星 · ${sample.date||''}\n${sample.title}\n${sample.text}`;originals.append(block)}result.append(originals)}
- site.onchange=draw;panel.querySelector('#useResearchAsins').onclick=()=>{input.value=document.getElementById('competitorAsins')?.value||p.competitorResearch?.[site.value]?.input||'';const researchSite=document.getElementById('competitorMarket')?.value;if(researchSite)site.value=researchSite;if(!input.value.trim())toast('请先在竞品挖词区域输入 ASIN')};
- async function request(action){if(busy)return;const targetMarket=site.value,asins=input.value.trim(),id=p.id,previous=p.reviewResearch?.[targetMarket];if(action==='fetch'&&!asins)return toast('请输入竞品 ASIN');if(action==='analyse'&&!previous?.samples?.length)return toast('请先获取评论样本');if(!confirm(action==='fetch'?'将调用卖家精灵评论接口，每个 ASIN 最多 2 次查询，可能消耗额度；获取新样本会替换该站点旧样本及分析，是否继续？':'将调用 DeepSeek 分析已保存的评论样本，可能产生费用，是否继续？'))return;busy=true;fetchButton.disabled=true;analyseButton.disabled=true;site.disabled=true;status.textContent=action==='fetch'?'正在获取评论样本，请勿重复提交…':'正在分析买家痛点和使用场景，保留证据引用…';try{const facts=Object.fromEntries(['name','material','style','dimensions','features','packageContents'].map(k=>[k,p[k]||'']));const r=await fetch('/api/reviews/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action==='fetch'?{market:targetMarket,asins}:{report:previous,facts})});const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');const target=state.products.find(x=>x.id===id);if(!target)return;target.reviewResearch||={};if(action==='fetch'){if(!data.samples?.length){status.textContent='没有获取到评论正文：'+(data.sources||[]).map(s=>s.asin+' '+(s.error||'无正文')).join('；')+'。已保留原有样本及分析。';return}target.reviewResearch[targetMarket]=data}else{if(target.reviewResearch[targetMarket]!==previous)throw Error('评论样本已变化，请重新分析');previous.analysis=data}persist();if(panel.isConnected)draw();toast(action==='fetch'?'评论样本已保存，可继续 AI 分析':'评论洞察已保存，后续文案与图片策划会参考')}catch(e){if(status.isConnected)status.textContent='未完成：'+e.message+'；原有数据保留。'}finally{busy=false;fetchButton.disabled=false;analyseButton.disabled=!current()?.samples?.length;site.disabled=false}}
- fetchButton.onclick=()=>request('fetch');analyseButton.onclick=()=>request('analyse');draw();
+ site.onchange=draw;
+ analyseButton.onclick=async()=>{
+  const targetMarket=site.value,previous=current(),owner=signedUser;
+  if(busy||!previous?.samples?.length)return;
+  if(!confirm('将调用文本模型分析已保存的评论样本，可能产生费用。是否继续？'))return;
+  busy=true;
+  analyseButton.disabled=site.disabled=true;
+  status.textContent='正在分析已保存的评论样本…';
+  try{
+   const facts=Object.fromEntries(['name','material','style','dimensions','features','packageContents'].map(k=>[k,p[k]||'']));
+   const response=await fetch('/api/reviews/analyse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({report:previous,facts})});
+   const data=await response.json();
+   if(!response.ok)throw Error(data.error||'分析失败');
+   const target=state.products.find(x=>x.id===p.id);
+   if(signedUser!==owner||!target)return;
+   if(target.reviewResearch?.[targetMarket]!==previous)throw Error('评论样本已变化，请重新分析');
+   previous.analysis=data;
+   persist();
+   if(panel.isConnected)draw();
+   toast('评论洞察已保存');
+  }catch(error){
+   if(status.isConnected)status.textContent='未完成：'+error.message;
+  }finally{
+   busy=false;
+   site.disabled=false;
+   analyseButton.disabled=!current()?.samples?.length;
+  }
+ };
+ draw();
 }
 if(view==='listing'&&listingWorkspaceStep==='product'&&!document.getElementById('buyerInsightsResult'))mountBuyerInsights();
 // Editorial alternatives share the current product/site and version history.

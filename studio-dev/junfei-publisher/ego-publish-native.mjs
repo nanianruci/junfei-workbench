@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {readPersistedDraft,verifyPersistedDraft} from './ego-draft-readback.mjs';
 import {ensureExplicitDraftGalleries} from './ego-explicit-galleries.mjs';
 import {queryDrafts} from './ego-collection-lookup.mjs';
+import {checkKnownParentRequirements} from './ego-parent-publication-check.mjs';
 import {setTimeout as waitForPublication} from 'node:timers/promises';
 
 export const publicationFingerprint=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -302,9 +303,14 @@ export async function readNativePublication(page,publishId){
 // and UK preparation modules. This reads the current draft; it never applies
 // for an exemption or changes a shipping template on the user's behalf.
 export async function readPublishReadiness(page,input,draft){
+ // Native draft-show returns before Vue has populated the editor. Avoid a
+ // repeated layout read while a large variant form is still rendering.
+ await page.waitForFunction(parentSku=>document.querySelector('input[placeholder^="父Sku,"]')?.value===parentSku&&
+  Boolean(document.querySelector('input[placeholder="品牌"]')?.value)&&
+  Boolean(document.querySelector('input[placeholder="亚马逊运输模板"]')?.value),input.goods.parentSku,{timeout:45000});
  await page.waitForFunction(()=>{
   const brand=document.querySelector('input[placeholder="品牌"]');
-  return brand?.value&&brand.closest('.el-form-item')?.innerText.includes('UPC豁免：允许销售')&&document.querySelector('input[placeholder="亚马逊运输模板"]')?.value;
+  return Boolean(brand?.value&&brand.closest('.el-form-item')?.textContent.includes('UPC豁免：允许销售')&&document.querySelector('input[placeholder="亚马逊运输模板"]')?.value);
  },undefined,{timeout:20000});
  const ui=await page.evaluate(()=>({url:location.href,store:document.querySelector('input[placeholder="店铺"]')?.value,
   parentSku:document.querySelector('input[placeholder^="父Sku,"]')?.value,brand:document.querySelector('input[placeholder="品牌"]')?.value,
@@ -405,6 +411,7 @@ async function runNativePublication(page,input,record,persist,adapters,observePa
    draft=await api.ensureImages(page,input,input.urls,record,persist,{read:api.readDraft,initialResponse:draft});
    api.verifyDraft(draft,input,input.urls);
   }
+  record.parentRequirements=checkKnownParentRequirements(draft,input);
   record.readiness=await api.readiness(page,input,draft);
   const before=await api.query(page,{sku:expected.parentSku}),online=await api.query(page,{sku:expected.parentSku,section:'online'});
   if(before.some(exact)||online.some(exact))throw Error('目标店铺已有同SKU发布记录但缺少本任务关联，先对账');

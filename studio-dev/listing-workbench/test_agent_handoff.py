@@ -182,7 +182,7 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(task['status'], 'queued')
         self.assertEqual(task['cursor'], 1)
         self.assertEqual(task['executionScope'], 'selection_to_copy')
-        self.assertTrue(task['autoResearch'])
+        self.assertFalse(task['autoResearch'])
         self.assertTrue(task['autoListing'])
         self.assertFalse(task['autoSourcing'])
         self.assertFalse(task['aiPlanning'])
@@ -505,7 +505,7 @@ class AgentHandoffTests(unittest.TestCase):
         configured = self.stored()
         pristine = self.clone(self.workspace)
         original_facts = agent.TOOLS['facts']
-        original_collect = agent_research.collect
+        original_research = agent.TOOLS['research']
         for next_step in ('research', 'listing'):
             with self.subTest(next_step=next_step):
                 self.workspace = self.clone(pristine)
@@ -523,8 +523,8 @@ class AgentHandoffTests(unittest.TestCase):
                     change_workspace()
                     return result
 
-                def research_then_change(user, task):
-                    result = original_collect(user, task)
+                def research_then_change(task):
+                    result = original_research(task)
                     self.assertTrue(result['ok'])
                     change_workspace()
                     return result
@@ -534,11 +534,11 @@ class AgentHandoffTests(unittest.TestCase):
                                                                 return_value={'ok': False, 'issues': ['Should not run']}))
                     if next_step == 'research':
                         stack.enter_context(patch.dict(agent.TOOLS, {'facts': facts_then_change}))
-                        research = stack.enter_context(patch('agent_research.collect',
-                                                              return_value={'ok': True}))
+                        research = Mock(wraps=original_research)
+                        stack.enter_context(patch.dict(agent.TOOLS, {'research': research}))
                     else:
-                        research = stack.enter_context(patch('agent_research.collect',
-                                                              side_effect=research_then_change))
+                        research = Mock(side_effect=research_then_change)
+                        stack.enter_context(patch.dict(agent.TOOLS, {'research': research}))
                     result = self.run_sync()
                     listing.assert_not_called()
                     if next_step == 'research':
@@ -595,27 +595,10 @@ class AgentHandoffTests(unittest.TestCase):
             self.assertEqual(generate.call_count, 1)
             self.assertFalse(third['results']['listing']['ok'])
 
-    def test_mock_research_then_listing_uses_durable_report_and_still_stops_for_review(self):
+    def test_missing_archive_research_blocks_handoff_without_calling_services(self):
         self.product.pop('competitorResearch')
         self.save_workspace()
-        self.prepare(self.data(researchAsins='B087654321'))
-        report = {'market': 'US', 'sources': [{'status': 'ok', 'asin': 'B087654321'}],
-                  'keywords': [{'phrase': 'cotton pouch', 'selected': True}],
-                  'model': 'offline-model', 'usage': {'prompt_tokens': 5, 'completion_tokens': 7}}
-        with patch('provider.settings_public', return_value={'hasKey': True}), \
-                patch('sellersprite.public', return_value={'hasKey': True}), \
-                patch('competitors.analyse', return_value=report) as analyse, \
-                patch('provider.generate_listing', return_value={'copy': self.listing}) as generate:
-            first = self.run_sync()
-            self.assert_scope_preserved(first)
-            self.assertTrue(first['researchReportAvailable'])
-            self.assertTrue(first['listingDraftAvailable'])
-            self.assertEqual(first['researchAttempt']['state'], 'saved')
-            self.assertIn('competitorResearch', generate.call_args.args[0])
-            agent.recheck(1, self.tid)
-            self.assert_scope_preserved(self.run_sync())
-            self.assertEqual(analyse.call_count, 1)
-            self.assertEqual(generate.call_count, 1)
+        self.assert_rejected_unchanged(self.data(researchAsins='B087654321'))
 
 
 if __name__ == '__main__':

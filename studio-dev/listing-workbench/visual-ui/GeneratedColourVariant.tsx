@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-type Source={taskId:string;resultIndex:number;image:string;kind:string;templateStyle?:string;brief:string};
+type Source={taskId:string;resultIndex:number;image:string;kind:string;templateStyle?:string;brief:string;colourVariantPolicy?:string};
 type Saved={payload:Record<string,unknown>;taskId?:string};
 const DONE=new Set(['completed','needs_revision','failed','submission_unknown','interrupted']);
 const KIND:Record<string,string>={white:'白底主图',seller:'细节图',ins:'种草图',model:'模特图'};
@@ -25,7 +25,7 @@ export default function GeneratedColourVariant({productId,onBusyChange,onSubmitt
     if(!selected||!reference||!colour.trim())throw Error('请选择已过检母版图、真实颜色参考图并填写颜色名称。');
     const payload={requestId:crypto.randomUUID(),productId,mode:'repair',references:[selected.image,reference],count:1,noText:false,editTask:'free',needOptimize:false,
      brief:brief.trim()||`制作 ${colour.trim()} 颜色变体。以真实同款色样为颜色依据，保留母版结构、原模板版式、人物和非目标内容，覆盖所有重复衣料与细节窗；只更新原文中对应的颜色名称。`,
-     generatedColourVariant:{sourceTaskId:selected.taskId,sourceResultIndex:selected.resultIndex,targetColour:colour.trim()}};
+     generatedColourVariant:{...(selected.colourVariantPolicy?{policy:selected.colourVariantPolicy}:{}),sourceTaskId:selected.taskId,sourceResultIndex:selected.resultIndex,targetColour:colour.trim()}};
     saved.current={payload};sessionStorage.setItem(key,JSON.stringify(saved.current));setHasSaved(true);
    }
    if(saved.current.taskId){const r=await api('/api/image-engine/task?id='+encodeURIComponent(saved.current.taskId));setStatus(r.task.status);return;}

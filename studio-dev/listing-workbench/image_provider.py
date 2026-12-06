@@ -359,10 +359,11 @@ def submit(data, *, storyboard_project_id=None, storyboard_slot=None, expected_p
     relay = {**relay, 'active':selected == 'aigocode'}
     model_list = (local_images.public()['models'] if selected == 'comfyui' else custom_images.public()['models']
                   if selected == 'openai' else relay['models'] if relay['active'] else MODELS)
-    if model not in model_list or not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 12000:
-        raise ValueError('请选择支持的图片模型，并填写 1–12000 字的图片要求')
-    if not isinstance(refs, list) or len(refs)>4:
-        raise ValueError('请选择 1–4 张产品参考图')
+    input_contract=__import__('image_input_contract').limits(selected,model,custom_images.public()if selected=='openai'else{})
+    if model not in model_list or not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= input_contract['maxPromptCharacters']:
+        raise ValueError('请选择支持的图片模型，并填写 1–'+str(input_contract['maxPromptCharacters'])+' 字的图片要求')
+    if not isinstance(refs, list) or len(refs)>input_contract['maxReferences']:
+        raise ValueError('请选择 1–'+str(input_contract['maxReferences'])+' 张产品参考图')
     if not refs and image_engine_task_id is not None:
         raise ValueError('独立图片任务必须绑定商品参考图')
     if not refs:

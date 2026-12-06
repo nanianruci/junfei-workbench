@@ -134,10 +134,8 @@ def colour_resources():
 def canonical_colour_source(url):
     """One decoded PNG truth avoids browser/Pillow JPEG rounding differences."""
     from image_engine import asset,cache
-    original,digest=asset(url)
-    normalized=cache(original.convert('RGBA'))
-    return {'source':normalized,'original':url,'originalSha256':digest,
-            'normalization':'exif_transpose_to_lossless_rgba_png','width':original.width,'height':original.height}
+    from canonical_colour_sources import normalize
+    return normalize(url,asset,cache)
 
 def expert_prompt(identity,brief,images,size='',*,objects=None,need_optimize=None,
                   image_capabilities=None,preservation=None):

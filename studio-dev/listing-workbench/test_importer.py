@@ -25,26 +25,22 @@ class BrowserImportTests(unittest.TestCase):
         amazon=importer.parse_amazon('<span id="productTitle">Women T-Shirts</span><nav><a href="/?node=1">Clothing</a></nav><div id="SalesRank">#1 in Clothing</div>')
         self.assertEqual(amazon['category'],'');self.assertIsNone(amazon['categoryEvidence'])
 
-    def test_import_markets_match_sellersprite_and_correct_domain(self):
-        self.assertEqual(set(importer.MARKET_DOMAINS), {'US','JP','UK','DE','FR','IT','ES','CA','IN','MX'})
-        for market, domain in importer.MARKET_DOMAINS.items():
-            with self.subTest(market=market), patch('sellersprite.Client') as client:
-                client.return_value.connect.return_value.call.return_value={'title':'Test','features':['Detail']}
-                result = importer.preview({'asin': 'B0FVS1X3SP', 'market': market})
-                self.assertEqual(result['market'], market)
-                self.assertEqual(result['amazonUrl'],'https://www.amazon.'+domain+'/dp/B0FVS1X3SP')
-                self.assertEqual(result['amazon']['title'],'Test')
-                client.return_value.connect.return_value.call.assert_called_once_with('asin_detail',{'marketplace':market,'asin':'B0FVS1X3SP'})
+    def test_asin_preview_keeps_reference_without_remote_search(self):
+        with patch.object(importer, 'fetch', side_effect=AssertionError('unexpected network')):
+            for market, domain in importer.MARKET_DOMAINS.items():
+                with self.subTest(market=market):
+                    result = importer.preview({'asin': 'B0FVS1X3SP', 'market': market})
+                    self.assertEqual(result['market'], market)
+                    self.assertEqual(result['amazonUrl'], 'https://www.amazon.' + domain + '/dp/B0FVS1X3SP')
+                    self.assertEqual(result['amazon']['title'], '')
 
     def test_amazon_link_is_reference_not_supplier(self):
-        with patch('sellersprite.Client') as client:
-            client.return_value.connect.return_value.call.return_value={'title':'Robe','features':['Reference detail'],'imageUrl':'https://example.com/robe.jpg'}
-            result=importer.preview({'market':'US','source':'https://www.amazon.de/dp/B07RKNSPBR?ref=test'})
-        self.assertEqual(result['market'],'DE')
-        self.assertEqual(result['asin'],'B07RKNSPBR')
-        self.assertEqual(result['supplier']['url'],'')
-        self.assertEqual(result['amazon']['referenceImages'],['https://example.com/robe.jpg'])
-        self.assertNotIn('manualEntry',result['supplier'])
+        result = importer.preview({'market': 'US', 'source': 'https://www.amazon.de/dp/B07RKNSPBR?ref=test'})
+        self.assertEqual(result['market'], 'DE')
+        self.assertEqual(result['asin'], 'B07RKNSPBR')
+        self.assertEqual(result['supplier']['url'], '')
+        self.assertEqual(result['amazon']['referenceImages'], [])
+        self.assertNotIn('manualEntry', result['supplier'])
 
     def test_capture_creates_and_updates_without_duplicate(self):
         state = {'products': [], 'copy': {}, 'reviews': {}}

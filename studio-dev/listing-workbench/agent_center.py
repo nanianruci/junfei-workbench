@@ -194,17 +194,16 @@ def create(user, data, *, intake=None):
         mode = 'production'
     if mode not in ('inspect', 'production'): raise ValueError('任务模式无效')
     auto_listing = data.get('autoListing') is True
-    auto_research = data.get('autoResearch') is True
+    if data.get('autoResearch') is True:
+        raise ValueError('请在选品阶段采集竞品资料，并随产品档案导入')
     # Public, read-only supplier checks are part of the default production flow.
     # Inspection remains strictly non-executing; reject attempts to enable it there.
     if data.get('autoSourcing') is True and mode != 'production':
         raise ValueError('准备检查不采集外部货源页面；请使用生产流程')
     auto_sourcing = mode == 'production' and data.get('autoSourcing', True) is True
-    if erp_only and any(data.get(key) is True for key in ('aiPlanning','autoSourcing','autoResearch','autoListing')):
+    if erp_only and any(data.get(key) is True for key in ('aiPlanning','autoSourcing','autoListing')):
         raise ValueError('正式ERP草稿交付只使用当前成品，不采集货源或调用AI生成')
     if erp_only:auto_sourcing=False
-    if auto_research and mode != 'production':
-        raise ValueError('准备检查不调用竞品采集和分析；请使用生产流程')
     if auto_listing and mode != 'production':
         raise ValueError('准备检查不调用付费生成；请使用生产流程')
     target_count = data.get('targetCount', 1)
@@ -213,8 +212,8 @@ def create(user, data, *, intake=None):
     budget = data.get('budgetCny')
     if budget is not None and (type(budget) not in (int, float) or not math.isfinite(budget) or budget <= 0):
         raise ValueError('预算须为正数或留空待定')
-    if budget is None and any(data.get(key) is True for key in ('aiPlanning', 'autoResearch', 'autoListing')):
-        raise ValueError('启用AI规划、自动竞品研究或自动文案前，必须为本任务填写人民币费用预算；当前预算仍不能硬封顶实际账单')
+    if budget is None and any(data.get(key) is True for key in ('aiPlanning', 'autoListing')):
+        raise ValueError('启用AI规划或自动文案前，必须为本任务填写人民币费用预算；当前预算仍不能硬封顶实际账单')
     if erp_only and not data.get('profileId'):
         import agent_erp_collection
         profile=agent_erp_collection.profile_for_destination(user,data.get('erpDestinationId'))
@@ -233,16 +232,6 @@ def create(user, data, *, intake=None):
         if not product:raise ValueError('正式ERP草稿交付需要选择现有产品')
         import agent_erp_collection
         destination=agent_erp_collection.destination(user,profile,data.get('erpDestinationId'))
-    research_asins = []
-    if auto_research:
-        import importer
-        if profile['marketplace'] not in importer.MARKET_DOMAINS:
-            raise ValueError('竞品采集暂不支持该站点')
-        raw_asins = data.get('researchAsins') or (product or {}).get('competitorResearch', {}).get(profile['marketplace'], {}).get('input', '')
-        if not isinstance(raw_asins, str): raise ValueError('竞品ASIN格式无效')
-        research_asins = list(dict.fromkeys(x.upper() for x in re.split(r'[\s,，;；]+', raw_asins.strip()) if x))
-        if research_asins and (len(research_asins) > 5 or any(not re.fullmatch('[A-Z0-9]{10}', x) for x in research_asins)):
-            raise ValueError('自动研究需填写1至5个有效竞品ASIN，或沿用产品已有竞品输入')
     # Exact persisted snapshot is used throughout a run; subsequent edits cannot mix versions.
     snapshot = {'product': product, 'listing': workspace.get('copy', {}).get(product_id + '-' + profile['marketplace'], {}),
                 'review': workspace.get('reviews', {}).get(product_id, {})}
@@ -255,7 +244,7 @@ def create(user, data, *, intake=None):
                 exportAvailable=False, pauseRequested=False, engine='bounded-tool-runner',
                 targetCount=target_count, budgetCny=budget,
                 aiPlanning=data.get('aiPlanning') is True, autoListing=auto_listing,
-                autoResearch=auto_research, researchAsins=research_asins, autoSourcing=auto_sourcing,
+                autoResearch=False, researchAsins=[], autoSourcing=auto_sourcing,
                 paidSpendCny=None if data.get('aiPlanning') is True else 0)
     if erp_only:
         task.update(erpDraftOnly=True,erpWorkflowVersion=2,erpDestinationId=destination['id'])
@@ -489,7 +478,7 @@ def inspect_research(task):
     research = p.get('competitorResearch', {}).get(task['profile']['marketplace'], {})
     sources = [s for s in research.get('sources', []) if s.get('status') == 'ok']
     keywords = [k for k in research.get('keywords', []) if k.get('selected') and k.get('phrase')]
-    issues = ([] if sources else ['没有读取成功的竞品正文']) + ([] if keywords else ['没有已选择的来源关键词'])
+    issues = ([] if sources else ['档案缺少竞品正文']) + ([] if keywords else ['档案缺少已选关键词'])
     import agent_research
     plan = agent_research.search_plan(task)
     result = {'ok': not issues, 'issues': issues, 'sourceCount': len(sources), 'keywordCount': len(keywords),
@@ -1326,7 +1315,7 @@ def run(user, tid, execution_id=None, *, save_library=False):
             elif step == 'facts' and task.get('autoSourcing'):
                 from agent_sourcing import collect
                 result = collect(user, task)
-            elif step == 'research' and task.get('autoResearch'):
+            elif step == 'research' and task.get('researchAttempt'):
                 from agent_research import collect
                 result = collect(user, task)
             elif step == 'listing' and task.get('autoListing'):

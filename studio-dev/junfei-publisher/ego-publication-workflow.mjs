@@ -7,7 +7,7 @@ import {prepareUsDraft,assertUsPreparedIdentity} from './ego-us-draft.mjs';
 import {recoverNativeMediaPublication} from './ego-publication-recovery.mjs';
 
 export async function runPublicationWorkflow(page,input,record,persist,{phase='all',adapters={},mediaEpisodeObserveOnly=false,ukMediaObserveOnly=false}={}){
- if(!['us','uk','all','observe','uk_required_attributes','us_media_episode','uk_identifiers','uk_media_recovery'].includes(phase))throw Error('发布阶段无效');
+ if(!['us','uk','all','observe','uk_required_attributes','us_skirt_attributes','us_media_episode','uk_identifiers','uk_media_recovery'].includes(phase))throw Error('发布阶段无效');
  const expected={accountId:input.accountId,productId:input.productId,snapshotSha256:input.sha256};
  for(const [key,value]of Object.entries(expected)){
   if(!value||(record[key]!==undefined&&record[key]!==value))throw Error('发布流程回执不属于本账号产品快照');record[key]=value;
@@ -15,6 +15,7 @@ export async function runPublicationWorkflow(page,input,record,persist,{phase='a
  if(input.jobId){if(record.jobId&&record.jobId!==input.jobId)throw Error('发布流程回执属于其他任务');record.jobId=input.jobId;}
  record.usPublish??={};record.ukCopy??={};record.ukPrepare??={};record.ukPublish??={};
  const api={publish:publishNative,observe:observePublishedNative,recoverMedia:recoverNativeMediaPublication,
+  repairSkirtAttributes:async(...args)=>(await import('./ego-skirt-attribute-repair.mjs')).repairNativeSkirtAttributes(...args),
   repairMainImage:async(...args)=>(await import('./ego-publication-main-image.mjs')).repairNativeMainImage(...args),
   repairRequiredAttributes:async(...args)=>(await import('./ego-publication-required-attributes.mjs')).repairNativeRequiredAttributes(...args),
   repairIdentifiers:async(...args)=>(await import('./ego-publication-identifiers.mjs')).repairNativeIdentifiers(...args),
@@ -23,6 +24,16 @@ export async function runPublicationWorkflow(page,input,record,persist,{phase='a
   copy:copyNative,prepareUk:prepareUkDraft,prepareUs:prepareUsDraft,...adapters};
  const save=async()=>{record.updatedAt=new Date().toISOString();await persist();};
  try{
+  if(phase==='us_skirt_attributes'){
+   const prepared=record.usPrepare?.preparedInput;
+   if(!prepared||!input.publicationSkirtAttributeRepair)throw Error('缺少原美国裙装冻结输入');
+   assertUsPreparedIdentity(input,prepared);record.phase='us_skirt_attributes_repair';await save();
+   const source={...prepared,urls:record.usPrepare.urls||prepared.urls||input.urls};
+   await api.repairSkirtAttributes(page,source,record.usPublish,save,{amendment:input.publicationSkirtAttributeRepair,
+    schemaObservation:record.usPrepare.schemaObservation,adapters:adapters.skirtAttributeRepairAdapters});
+   await api.publish(page,source,record.usPublish,save,adapters.publishAdapters);
+   record.phase='us_skirt_attributes_reconciled';delete record.error;await save();return record;
+  }
   if(phase==='uk_media_recovery'){
    const uk=record.ukPrepare,p=uk?.preparedInput,copy=record.ukCopy;
    if(!input.publicationUkMediaRecovery||uk?.phase!=='uk_draft_verified'||copy?.phase!=='copy_verified'||!p||
@@ -135,7 +146,13 @@ export async function runPublicationWorkflow(page,input,record,persist,{phase='a
   if(!input.ukTarget||!input.ukCommerce)throw Error('缺少已配置的英国目标与经营参数');
   const prepare=record.ukPrepare;
   const reconcilePublication=Boolean(record.ukPublish.intent||record.ukPublish.publishId);
-  if(!reconcilePublication){
+  // A completely saved/schema-checked UK draft is already a durable boundary.
+  // publishNative still rereads every original SKU/gallery and live readiness.
+  const reuseVerifiedPreparation=prepare.phase==='uk_draft_verified'&&prepare.preparedInput&&
+   prepare.schemaValidationAfterSave?.passed===true&&
+   prepare.schemaValidationAfterSave.checkedCount===input.goodsItems.length+1&&
+   prepare.schemaValidationAfterSave.schemaHash===prepare.preparedInput.destination.schemaHash;
+  if(!reconcilePublication&&!reuseVerifiedPreparation){
    record.phase='uk_copy';await save();
    await api.copy(page,{source,target:source,sourcePublication:record.usPublish},record.ukCopy,save,adapters.copyAdapters);
    if(!record.ukCopy.draftId||record.ukCopy.phase!=='copy_verified')throw Error('英国复制来源尚未明确');
@@ -148,6 +165,7 @@ export async function runPublicationWorkflow(page,input,record,persist,{phase='a
   // from the already verified frozen UK input, never reopen or recreate that
   // draft and never repeat its source copy to reconcile the publish task.
   if(prepare.phase!=='uk_draft_verified'||!prepare.preparedInput)throw Error('英国草稿未通过SKU、图序及站点经营参数回读');
+  if(prepare.preparedInput.sha256!==input.sha256||prepare.preparedInput.jobId!==input.jobId)throw Error('英国发布输入与原冻结快照或任务不符');
   if(!record.ukCopy.draftId||record.ukCopy.phase!=='copy_verified'||String(prepare.draftId)!==String(record.ukCopy.draftId)||String(prepare.preparedInput.destination.draftId)!==String(record.ukCopy.draftId)||prepare.preparedInput.accountId!==input.accountId||prepare.preparedInput.productId!==input.productId||prepare.preparedInput.destination.countryCode!=='GB'||prepare.preparedInput.store!==input.ukTarget.storeName||prepare.preparedInput.destination.destinationId!==(input.ukTarget.id||input.ukTarget.destinationId))throw Error('英国发布输入与原复制、账号或目标店铺不符');
   if(prepare.preparedInput.goods.parentSku!==input.goods.parentSku||JSON.stringify(prepare.preparedInput.goodsItems.map(v=>v.sku).sort())!==JSON.stringify(input.goodsItems.map(v=>v.sku).sort()))throw Error('英国父子SKU发生变化，禁止发布');
   record.phase='uk_publication';await save();

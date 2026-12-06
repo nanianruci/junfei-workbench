@@ -107,3 +107,7 @@ def compile_shot(plan, shot, recipe, official, refs, *, allow_text):
         'Physical product truth and explicit user restrictions remain binding. Preserve template structure '
         'within those restrictions. No watermark, invented facts, faux UI or layout-blueprint placeholders.'
     )
+
+
+# Frozen older recipes have no sourcePresentationPolicy and retain their protocol.
+DIRECTOR += "\nWhen apparelSuite.sourcePresentationPolicy is supported-source-view-v1, apply: " + __import__("apparel_source_presentation").RULE

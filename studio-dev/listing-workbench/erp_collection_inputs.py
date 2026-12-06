@@ -82,9 +82,16 @@ def commerce(user,product,destination,variants,prior=None):
     costs=amount(costs,'人民币采购价')
     amounts={v[0]:amount(prices.get(v[0],uniform),currency+'售价 '+v[0]) for v in variants}
     if not amounts:raise ValueError('没有可交付的真实子SKU')
+    overrides=details.get('variantQuantities',{})
+    if not isinstance(overrides,dict) or set(overrides)-set(amounts):raise ValueError('各规格库存必须对应当前真实子SKU')
+    quantities={}
+    for sku in amounts:
+        value=overrides.get(sku,destination['quantity'])
+        if isinstance(value,bool) or not re.fullmatch(r'\d{1,6}',str(value)):raise ValueError('库存须为明确非负整数 '+sku)
+        quantities[sku]=int(value)
     return {**destination,'currency':currency,'countryCode':destination.get('countryCode',country),
             'languageTag':destination.get('languageTag',language),'purchaseCny':costs,
-            'price':next(iter(amounts.values())),'variantPrices':amounts,'pricingBasis':basis}
+            'price':next(iter(amounts.values())),'variantPrices':amounts,'variantQuantities':quantities,'pricingBasis':basis}
 
 
 def category_hints(product):

@@ -19,17 +19,18 @@ MAX_BYTES = 25 * 1024 * 1024
 ERP_MAX_BYTES = 5 * 1024 * 1024
 
 
-def prepare_delivery(raw):
+def prepare_delivery(raw, *, profile=None):
     """Preserve small originals; derive a traceable JPEG without resizing large ones."""
     source = inspect(raw)
-    if len(raw) < ERP_MAX_BYTES:
+    if profile not in (None,'jpeg95-no-resize-v1','jpeg85-no-resize-v1'):raise ValueError('未知的图片交付编码')
+    if len(raw) < ERP_MAX_BYTES and profile is None:
         return raw, source
     with Image.open(io.BytesIO(raw)) as im:
         # Explicit white compositing avoids black backgrounds on transparent PNGs.
         rgba = im.convert('RGBA')
         rgb = Image.new('RGB', im.size, 'white')
         rgb.paste(rgba, mask=rgba.getchannel('A'))
-        for quality in (95, 92, 90, 85):
+        for quality in ((85,)if profile=='jpeg85-no-resize-v1'else(95,)if profile else(95, 92, 90, 85)):
             buffer = io.BytesIO()
             rgb.save(buffer, format='JPEG', quality=quality, subsampling=0,
                      optimize=False, progressive=False)
@@ -39,7 +40,7 @@ def prepare_delivery(raw):
                     'sourceMime':source['mime'], 'sourceBytes':len(raw),
                     'deliveryBytes':len(delivered), 'transformation':{
                         'version':1, 'operation':'jpeg_white_background_no_resize',
-                        'quality':quality, 'subsampling':0}}
+                        'quality':quality, 'subsampling':0, **({'profile':profile}if profile else{})}}
     raise ValueError('图片保持原尺寸压缩后仍超过钧飞5MB限制，请单独处理')
 
 

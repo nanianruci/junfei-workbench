@@ -1,4 +1,4 @@
-"""Durable, opt-in competitor research for the account-owned task runner."""
+"""Read and recover previously saved task research reports."""
 from urllib.parse import quote_plus, urlsplit, parse_qs
 import re
 import hashlib
@@ -8,7 +8,6 @@ import time
 from contextlib import closing
 
 import agent_center as agent
-import competitors
 
 
 MARKET_DOMAINS = {
@@ -101,34 +100,10 @@ def search_plan(task):
         'requiresBrowserReview': True,
         'warning': '前台搜索和 SellerSprite 入口仅用于人工核验候选 ASIN、同款关系及排名；不会自动认定竞品、写入研究证据或调用付费服务',
     }
-import provider
-import sellersprite
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
-
-
-def safe_model(value):
-    """Return a bounded model label without persisting arbitrary response data."""
-    if not isinstance(value, str):
-        return ''
-    value = value.strip()
-    return value if value and len(value) <= 200 else ''
-
-
-_PRIVATE_KEYS = {'api_key', 'apikey', 'access_token', 'secret', 'raw_response',
-                 'rawResponse', 'credential', 'credentials', 'password'}
-
-
-def sanitize_report(value):
-    """Drop provider secrets/raw payloads before the durable report is written."""
-    if isinstance(value, dict):
-        return {key: sanitize_report(item) for key, item in value.items()
-                if key not in _PRIVATE_KEYS}
-    if isinstance(value, list):
-        return [sanitize_report(item) for item in value]
-    return value
 
 
 def snapshot(workspace, task):
@@ -189,101 +164,14 @@ def collect(user, task):
     baseline = agent.inspect_research(task)
     if baseline['ok']:
         return baseline  # Existing usable research does not trigger a paid refresh.
-    if not task.get('researchAsins'):
-        candidates = observed_competitors(task)
-        if candidates and task.get('results', {}).get('facts', {}).get('ok'):
-            # Persist the exact observed choices before any external research call.
-            selected = [item['asin'] for item in candidates]
-            with agent.LOCK, closing(agent.connect()) as c, c:
-                current = agent.owned(c, user, task['id'])
-                if current.get('researchAsins'):
-                    selected = current['researchAsins']
-                else:
-                    current['researchAsins'] = selected
-                    current['researchCandidateSelection'] = candidates
-                    agent.put(c, current)
-                    agent.event(c, current, 'research_candidates_selected',
-                                '从当前账号、站点的Amazon前台观察中按标题相似度选出研究候选；未核实同款或选品准入',
-                                candidates=candidates)
-            task['researchAsins'] = selected
-            task['researchCandidateSelection'] = candidates
-        else:
-            plan = search_plan(task)
-            plan['observedCandidates'] = candidates
-            plan['candidatePolicy'] = {'minimumTitleJaccard': _MIN_TITLE_JACCARD,
-                                       'maximumCandidates': 3,
-                                       'meaning': '仅为竞品关键词研究候选；不是同款核实或选品准入证据'}
-            plan = save_plan(user, task, plan)
-            return {**baseline, 'needsCompetitorAsins': True, 'researchSearchPlan': plan,
-                    'issues': ['没有达到标题相似度门槛的有效Amazon前台观察候选；请补充观察或填写已核验竞品ASIN'],
-                    'note': '未调用研究服务，不写入研究证据' if not candidates else '前台观察候选因事实检查未通过而未采用；未调用研究服务'}
-    if not task.get('researchAsins'):
-        plan = save_plan(user, task, search_plan(task))
-        return {**baseline, 'needsCompetitorAsins': True, 'researchSearchPlan': plan,
-                'issues': ['请先在Amazon前台和SellerSprite人工核验并填写1至5个竞品ASIN'],
-                'note': '已生成浏览器核验入口；未调用付费服务，不写入研究证据'}
-    if not task['results'].get('facts', {}).get('ok'):
-        return {'ok': False, 'issues': ['货源资料检查通过后才能自动研究竞品']}
     with agent.LOCK, closing(agent.connect()) as c:
         current = agent.owned(c, user, task['id'])
     attempt = current.get('researchAttempt')
     if attempt:
         if attempt['state'] != 'saved':
-            raise ValueError('竞品研究已尝试但结果未确认；请先对账，不自动重复调用')
+            raise ValueError('旧竞品研究结果尚未确认，请核对原记录')
         return apply_report(user, task, report(user, task['id']))
-    if not provider.settings_public()['hasKey'] or not sellersprite.public()['hasKey']:
-        return {'ok': False, 'issues': ['当前账号文本模型或共享卖家精灵未配置；未调用服务']}
-    with agent.LOCK, closing(agent.connect()) as c, c:
-        current = agent.owned(c, user, task['id'])
-        if current.get('researchAttempt'):
-            raise ValueError('同一任务研究调用已登记，未重复调用')
-        if current['status'] != 'running': raise ValueError('任务当前没有运行')
-        if snapshot(agent.load_workspace(), task) != task['snapshot']:
-            return {'ok': False, 'issues': ['资料已变更，请更新资料重检；未调用服务']}
-        current.update(researchAttempt={'state': 'started', 'at': time.time(),
-                                       'productHash': digest(task['snapshot']['product'])}, paidSpendCny=None)
-        agent.put(c, current)
-        agent.event(c, current, 'research_started', '开始卖家精灵正文及反查词采集与文本分析；不采评论、不额外挖词，费用待账单核实',
-                    market=task['profile']['marketplace'], asins=task['researchAsins'])
-    product = task['snapshot']['product']
-    facts = {k: product.get(k, '') for k in ('name', 'material', 'style', 'dimensions', 'features', 'colorNames', 'sizeNames', 'brand')}
-    result = competitors.analyse({'market': task['profile']['marketplace'], 'asins': ' '.join(task['researchAsins']),
-                                 'source': 'sellersprite', 'mineKeywords': False, 'includeReviews': False, 'facts': facts})
-    if not isinstance(result, dict) or result.get('market') != task['profile']['marketplace']:
-        raise ValueError('研究结果站点或格式无效，未采用；请核对调用结果')
-    if not isinstance(result.get('sources'), list) or not isinstance(result.get('keywords'), list):
-        raise ValueError('研究结果缺少来源或关键词；未自动重试')
-    result.update(input=' '.join(task['researchAsins']), collectedAt=time.time())
-    # Keep accounting metadata in the task ledger without copying raw provider
-    # responses, credentials, or other unbounded fields into the audit trail.
-    usage = agent.safe_usage(result.get('usage'))
-    model = safe_model(result.get('model'))
-    persisted = sanitize_report(result)
-    if usage:
-        persisted['usage'] = usage
-    else:
-        persisted.pop('usage', None)
-    if model:
-        persisted['model'] = model
-    else:
-        persisted.pop('model', None)
-    raw = json.dumps(persisted, ensure_ascii=False).encode('utf-8')
-    folder = agent.DATA / 'agent-results' / task['id']
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / 'research-report.json').open('xb') as output:
-        output.write(raw)
-    with agent.LOCK, closing(agent.connect()) as c, c:
-        current = agent.owned(c, user, task['id'])
-        current['researchAttempt'].update(state='saved', sha256=hashlib.sha256(raw).hexdigest())
-        if usage:
-            current['researchAttempt']['usage'] = usage
-        if model:
-            current['researchAttempt']['model'] = model
-        current['researchReportAvailable'] = True
-        agent.put(c, current)
-        agent.event(c, current, 'research_saved', '竞品研究报告已保存，含原始来源及读取失败信息',
-                    sha256=current['researchAttempt']['sha256'], usage=usage, model=model or None)
-    return apply_report(user, task, persisted)
+    return baseline
 
 
 def apply_report(user, task, result):

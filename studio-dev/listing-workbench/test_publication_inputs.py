@@ -163,6 +163,24 @@ class PublicationFactsTest(unittest.TestCase):
         self.assertEqual(facts['countryOfOriginSource']['source'], 'user_configured_defaults')
         self.assertEqual(facts['careInstructionsSource']['source'], 'user_configured_defaults')
 
+    def test_confirmed_hand_wash_applies_to_the_bound_product_only(self):
+        product = self.fixture()
+        product.update(id='hoodie', careInstructions='Hand Wash Only')
+        supplier = product['sourceImport']['supplier']
+        supplier['attributes']['洗涤方式'] = '手洗'
+        product['publicationCareOverride'] = {'source': 'user_product_override',
+            'productId': product['id'], 'sourceUrl': product['sourceUrl'], 'sourceValue': '手洗',
+            'value': 'Hand Wash Only', 'instruction': '这款按手洗刊登'}
+        facts = publication_facts(product)
+        self.assertEqual(facts['careInstructions'], 'Hand Wash Only')
+        self.assertEqual(facts['careInstructionsSource'], product['publicationCareOverride'])
+        self.assertNotIn('policyContradictions', facts)
+        with self.assertRaisesRegex(ValueError, '同一货源'):
+            publication_facts({**product, 'id': 'another-product'})
+        supplier['attributes']['洗涤方式'] = '机洗'
+        with self.assertRaisesRegex(ValueError, '手洗原文'):
+            publication_facts(product)
+
     def test_default_condition_does_not_borrow_unbound_supplier_facts(self):
         for change in (
                 lambda p: p['sourceImport']['supplier'].update(url='https://detail.1688.com/offer/other.html'),

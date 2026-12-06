@@ -1,6 +1,6 @@
-const defaultCollectorServer='http://127.0.0.1:18769';
+const defaultCollectorServer='https://203.0.113.10';
 function isLocalCollector(url){return url.protocol==='http:'&&url.hostname==='127.0.0.1'&&['18765','18775'].includes(url.port)}
-function collectorServerUrl(){const url=new URL(document.getElementById('serverUrl').value.trim()||defaultCollectorServer);if(url.username||url.password||url.pathname!=='/'||url.search||url.hash||!(url.protocol==='https:'||isLocalCollector(url)))throw Error('请输入HTTPS工作台根地址，或本机 http://127.0.0.1:18769');return url.origin}
+function collectorServerUrl(){const url=new URL(document.getElementById('serverUrl').value.trim()||defaultCollectorServer);if(url.username||url.password||url.pathname!=='/'||url.search||url.hash||!(url.protocol==='https:'||isLocalCollector(url)))throw Error('请输入HTTPS工作台根地址，或本机 http://127.0.0.1:18765');return url.origin}
 let binding=null;
 let targetCapture=null;
 const targetReady=chrome.tabs.query({active:true,currentWindow:true}).then(([tab])=>{try{const q=new URLSearchParams(new URL(tab.url).hash.slice(1));if(q.get('junfeiProductId'))targetCapture={id:q.get('junfeiProductId'),name:q.get('junfeiProductName'),account:q.get('junfeiAccount'),market:q.get('junfeiMarket')};}catch{}const label=document.getElementById('captureTarget');label.textContent=targetCapture?'采集到：'+(targetCapture.name||targetCapture.id)+' / '+targetCapture.id:'未绑定产品：按货源链接匹配，找不到则新建产品';if(targetCapture?.market)document.getElementById('market').value=targetCapture.market;});

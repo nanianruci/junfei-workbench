@@ -2,6 +2,65 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as us from './ego-us-draft.mjs';
 
+test('source-bound mens quarter zip preserves slim supplier fit and explicit false battery parent value',()=>{
+ const {input,meta}=fixture();meta.product_type_name='SWEATSHIRT';
+ input.goods.sourceUrl='https://detail.1688.com/offer/123456.html';
+ input.goods.title="Men's Quarter-Zip Pullover";
+ input.goods.description='Material: Polyester-based ribbed fabric\nStyle: Stand-collar quarter-zip pullover';
+ input.publicationFacts.supplierModelNumber='C448';
+ input.publicationFacts.boundSupplierSource={source:'bound_supplier_source',sourceUrl:input.goods.sourceUrl,sourceFactsSha256:'a'.repeat(64)};
+ input.usPreparation={sweatshirtFacts:{source:'bound_supplier_quarter_zip_sweatshirt',productId:input.productId,sourceUrl:input.goods.sourceUrl,
+  schemaHash:meta.hash,sourceFactsSha256:'a'.repeat(64),observedAt:'2026-12-05T09:00:00Z',humanReviewed:false,supplierModel:'C448',
+  frozenStyle:'Stand-collar quarter-zip pullover',frozenMaterial:'Polyester-based ribbed fabric',
+  neck:{raw:'立领',value:'Collared Neck'},fit:{raw:'修身型',value:'Slim'},
+  wearer:{department:'Mens',gender:'male',ageRange:'Adult'},dangerousGoods:{value:'not_applicable',supplierVerified:false},
+  batteriesRequired:{value:false,supplierVerified:false}}};
+ meta.schema_content.properties.batteries_required={items:{properties:{value:{type:'boolean'},marketplace_id:{type:'string'}}}};
+ meta.schema_content.properties.supplier_declared_dg_hz_regulation={items:{properties:{value:{type:'string'},marketplace_id:{type:'string'}}}};
+ const attrs=us.usProductAttributes(input,meta);
+ assert.equal(attrs.fit_type[0].value,'Slim');assert.equal(attrs.neck[0].neck_style[0].value,'Collared Neck');
+ assert.equal(attrs.batteries_required[0].value,false);assert.equal(attrs.age_range_description[0].value,'Adult');
+ assert.equal(attrs.batteries_required[0].language_tag,undefined);
+ delete meta.schema_content.properties.batteries_required;
+ assert.equal(us.usProductAttributes(input,meta).batteries_required,undefined);
+ assert.equal(input.usPreparation.sweatshirtFacts.batteriesRequired.value,false);
+ input.usPreparation.sweatshirtFacts.sourceFactsSha256='b'.repeat(64);
+ assert.throws(()=>us.usProductAttributes(input,meta),/原同款供货/);
+});
+
+test('frozen outer and lining labels preserve both actual materials without adding percentages',()=>{
+ assert.equal(us.frozenFabricDescription('Outer fabric: Polyester corduroy\nLining: Polyester'),'Outer: Polyester corduroy; lining: Polyester');
+ assert.equal(us.frozenFabricDescription('Outer fabric: Polyester\nLining: Cotton'),'Outer: Polyester; lining: Cotton');
+ assert.equal(us.frozenFabricDescription('Material: 95% Polyester, 5% Elastane'),'95% Polyester, 5% Elastane');
+});
+test('ambiguous or empty material declarations remain blocked',()=>{
+ assert.throws(()=>us.frozenFabricDescription('Material: Wool\nMaterial: Polyester'),/多个材质/);
+ assert.throws(()=>us.frozenFabricDescription('Outer fabric: \nLining: Polyester'),/为空/);
+ assert.equal(us.frozenFabricDescription('Lining: Polyester'),'');
+});
+
+test('source-bound ordinary mens coat maps actual long sleeves and buttons without guessing cuff construction',()=>{
+ const {input,meta}=fixture();meta.product_type_name='COAT';
+ input.goods.sourceUrl='https://detail.1688.com/offer/123456.html';
+ input.goods.title="Men's Corduroy Jacket with Stand Collar";
+ input.goods.description="Outer fabric: Polyester corduroy\nLining: Polyester\nClosure: Single-breasted, one row of dark buttons\nSleeves: Long\nPictured hem: Below the model's hips on the brown coat";
+ input.destination.categoryHints.path='Clothing, Shoes & Jewelry > Men > Clothing > Jackets & Coats > Trench & Rain > Trenchcoats';
+ input.publicationFacts.boundSupplierSource={source:'bound_supplier_source',sourceUrl:input.goods.sourceUrl,sourceFactsSha256:'a'.repeat(64)};
+ const localized=()=>({items:{properties:{value:{type:'string'},language_tag:{type:'string'},marketplace_id:{type:'string'}}}});
+ meta.schema_content.properties.closure={};
+ meta.schema_content.properties.sleeve.items.properties.type.items.properties.value={type:'string',anyOf:[{type:'string'},{enum:['Cuff Sleeve']}]};
+ meta.schema_content.properties.supplier_declared_dg_hz_regulation=localized();
+ meta.schema_content.properties.item_length_description=localized();
+ const a=us.usProductAttributes(input,meta);
+ assert.equal(a.fabric_type[0].value,'Outer: Polyester corduroy; lining: Polyester');
+ assert.equal(a.department[0].value,'Mens');assert.equal(a.age_range_description[0].value,'Adult');
+ assert.equal(a.target_gender[0].value,'male');assert.equal(a.closure[0].type[0].value,'Button');
+ assert.equal(a.item_length_description[0].value,"Below the model's hips on the brown coat");
+ assert.equal(a.sleeve[0].type[0].value,'Long Sleeve');assert.equal(a.supplier_declared_dg_hz_regulation[0].value,'not_applicable');
+ delete input.publicationFacts.boundSupplierSource;
+ assert.equal(us.usProductAttributes(input,meta).department,undefined);
+});
+
 function fixture(){
  const market='USMARKET',language='en_US',sizes={S:'s',M:'m','3XL':'3x_l'};
  const assets=Array.from({length:14},(_,i)=>({sha256:String(i+1).padStart(64,'0'),slot:i%7+1,width:2000,height:2000}));
@@ -494,3 +553,9 @@ test('fresh US preparation persists resolved facts before its single Save and ve
  assert.equal(record.preparedInput.destination.draftId,'123');assert.equal(record.preparedInput.destination.shippingTemplate.id,'actual-template-id');
  assert.deepEqual(saved.items.map(v=>v.id),f.body.items.map(v=>v.id));assert.equal(f.input.goods.brand,'Original Brand');
 });
+
+// Source wording regression: adjective-rich sleeve lines used to be omitted.
+function squareFixture(){const f=fixture();f.input.goods.description=f.input.goods.description.replace('Neckline: Crew neck','Neckline: Wide rounded-corner square neck with narrow binding').replace('Sleeves: Long, with narrow cuff edges','Sleeves: Fitted long sleeves');f.meta.schema_content.properties.neck.items.properties.neck_style.items.properties.value.enum.push('Square Neck');f.meta.schema_content.properties.sleeve.items.properties.type.items.properties.value.enum.push('Long Sleeve');return f;}
+test('square-neck and fitted-long-sleeve exact frozen lines map without cuff invention',()=>{const {input,meta}=squareFixture(),a=us.usProductAttributes(input,meta);assert.equal(a.neck[0].neck_style[0].value,'Square Neck');assert.equal(a.sleeve[0].type[0].value,'Long Sleeve');assert.equal(a.sleeve[0].length_description[0].value,'long_sleeve');});
+test('ambiguous or duplicate construction lines are not guessed',()=>{for(const suffix of ['\nNeckline: Crew neck','\nSleeves: Short sleeves']){const {input,meta}=squareFixture();input.goods.description+=suffix;const a=us.usProductAttributes(input,meta);assert.equal(a[suffix.includes('Neckline')?'neck':'sleeve'],undefined);}});
+test('actual schema must permit square neck and long sleeve',()=>{for(const key of ['neck','sleeve']){const {input,meta}=squareFixture();if(key==='neck')meta.schema_content.properties.neck.items.properties.neck_style.items.properties.value.enum=['Crew Neck'];else meta.schema_content.properties.sleeve.items.properties.type.items.properties.value.enum=['Cuff Sleeve'];assert.throws(()=>us.usProductAttributes(input,meta),/实际schema/);}});

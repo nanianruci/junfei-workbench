@@ -15,6 +15,7 @@ from urllib.request import Request,build_opener
 import visual_studio as visual
 import image_provider
 import image_quality
+import aplus_templates
 from storyboard_variety import SCENE_FIELDS, gallery_issues, is_scene
 
 LOCK=threading.Lock()
@@ -36,6 +37,8 @@ def native(project,runs):
         roles=['white_main','lifestyle','hero_feature','specs','detail','in_box','hero_feature','trust']
         for i,s in enumerate(plan['slots']):
             p['images'].append({'slot':str(i),'role':visual.slot_name(project,i),'shot_type':('aplus_banner' if i==0 else 'hero_feature') if aplus else roles[i],'product_presence':'hero' if i==0 else 'supporting','layout':'poster_hero' if aplus else ('white_main' if i==0 else 'human_context' if i==1 else 'detail_macro' if i==4 else 'poster_hero'),'buyer_question':s['question'],'evidence':s['evidence'],'headline':s['headline'],'subline':s['caption'],'text_on_image':aplus or i!=0,'text_zone':'top-left','layout_style':'editorial','size':'1464x600' if aplus else '1600x1600','render_prompt':s['composition'],'product_source_url':project['references'][0],'acceptance_criteria':['产品结构、颜色与主体图一致','图上文案准确，无虚构卖点','构图、光线及色系与整套一致'],'versions':[]})
+    if project.get('aplusSettings'):
+        p['aplusSettings']=copy.deepcopy(project['aplusSettings'])
     p['_projectId']=project['id'];p['_confirmed']=project['confirmed']
     if project.get('sizeEvidence'):
         p['sizeEvidenceStatus']=project['sizeEvidence'].get('status')
@@ -158,6 +161,7 @@ def start_plan(data,product,listing):
     count=data.get('target_count',7);kind=data.get('deliverable','gallery')
     if kind not in ('gallery','aplus') or type(count) is not int or count not in ([4,5,6] if kind=='aplus' else [5,6,7,8]):raise ValueError('不支持的张数或交付类型')
     brief=visual.bounded(data.get('brief',''),3500);language=visual.bounded(data.get('language','en'),30);tone=visual.bounded(data.get('visual_tone','natural'),100)
+    aplus=aplus_templates.settings(data.get('aplusSettings',{}),count) if kind=='aplus' else None
     with LOCK:
         if any(t.get('status')=='running' for t in get_view(product)['jobs'].values()):raise ValueError('当前产品有任务进行中，请完成后再重新策划')
         task=task_new(product,'plan')
@@ -166,7 +170,8 @@ def start_plan(data,product,listing):
             def progress(stage,message,fraction):
                 task.update(stage=stage,message=message,progress=fraction)
                 task_save(task)
-            p=visual.plan({'references':refs,'brief':brief,'visual_tone':tone,'count':count,'deliverable':kind,'language':language},product,listing,progress)
+            p=visual.plan({'references':refs,'brief':brief,'visual_tone':tone,'count':count,'deliverable':kind,'language':language,
+                           **({'aplusSettings':aplus} if aplus is not None else {})},product,listing,progress)
             task.update(status='done',projectId=p['id'],progress=1,done_count=1,message='分镜策划完成，请选卡片查看并修改')
         except Exception as e:task.update(status='failed',error=str(e),message='策划失败；没有用通用模板冒充AI策划')
         task_save(task)
@@ -197,6 +202,8 @@ def persist(data,product):
             restores.append((index,original))
         for key in fields:
             if key in candidate:clean[key]=visual.bounded(candidate[key] or '',20000 if key=='render_prompt' else 1000)
+        if old.get('deliverable')=='aplus':
+            clean['size']=aplus_templates.canvas_for(old,index)
         if candidate.get('shot_type',current.get('shot_type')) != current.get('shot_type'):
             if (index==0 or current.get('size_chart') or old.get('deliverable','gallery')!='gallery'
                     or candidate.get('shot_type') not in ('detail','lifestyle','trust','hero_feature')):

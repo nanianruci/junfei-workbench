@@ -1,9 +1,6 @@
-"""Compare collected Amazon child options with source-bound supplier observations.
-
-This is an option-coverage check, never a stock, exact-match or profit attestation.
-It neither creates a Cartesian product nor removes any collected child.
-"""
+"""Compare original seller SKUs with recorded supplier options and availability."""
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 import re
 from urllib.parse import urlsplit
 
@@ -37,6 +34,176 @@ def _size(value):
         return aliases[s]
     match = re.fullmatch(r'([2-9][0-9]*)x(?:large|l)', s)
     return match[1] + 'xl' if match else s
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00')).tzinfo is not None
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _positive_quote(value):
+    try:
+        price = Decimal(str(value))
+        return price.is_finite() and price > 0
+    except InvalidOperation:
+        return False
+
+
+def _variant_key(color, size):
+    return _colour(color), _size(size)
+
+
+def _label(row):
+    return f"{row.get('color') or '缺颜色'} / {row.get('size') or '缺尺码'}"
+
+
+def _availability_rows(product, offer, issues):
+    coverage = product.get('supplierVariantCoverage')
+    availability = product.get('supplierAvailabilityEvidence')
+    if (not offer or not isinstance(coverage, dict) or not isinstance(availability, dict)
+            or coverage.get('productId') != product.get('id')
+            or any(_offer(record.get('sourceUrl')) != offer for record in (coverage, availability))
+            or not _timestamp(coverage.get('checkedAt')) or not _timestamp(availability.get('observedAt'))
+            or not _text(coverage.get('evidence'))
+            or not any(_text(availability.get(key)) for key in ('raw', 'rawFile', 'rawEvidenceFile', 'evidenceFile'))):
+        issues.append('请在原货源逐色核对规格、库存和报价，保存观察时间及原始证据。')
+        return {}
+    rows = coverage.get('supplierObservedVariants')
+    if not isinstance(rows, list) or not rows:
+        issues.append('缺少逐颜色尺码组合的供货记录。')
+        return {}
+
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            issues.append('货源规格记录格式无效。')
+            continue
+        key = _variant_key(row.get('color'), row.get('size'))
+        label = _label(row)
+        if not all(key) or key in result:
+            issues.append(f'{label} 的货源颜色尺码缺失或重复。')
+            continue
+        result[key] = row
+        stock = row.get('stock')
+        if not (type(stock) is int and stock >= 0):
+            issues.append(f'{label} 缺少有效的实际库存。')
+        elif stock > 0 and not _positive_quote(row.get('unitPriceCny')):
+            issues.append(f'{label} 缺少有效的人民币采购报价。')
+
+    for field, axis, normalize, label in (('supplierObservedColors', 0, _colour, '颜色'),
+                                           ('supplierObservedSizes', 1, _size, '尺码')):
+        domain = coverage.get(field)
+        if (not isinstance(domain, list) or not domain or any(not normalize(value) for value in domain)
+                or {normalize(value) for value in domain} != {key[axis] for key in result}):
+            issues.append(f'逐规格记录与原货源已观察的{label}清单不一致。')
+    available = sum(type(row.get('stock')) is int and row['stock'] > 0 for row in result.values())
+    observed_counts = [availability[key] for key in ('combinationCount', 'observedCombinations') if key in availability]
+    raw = availability.get('raw')
+    if not observed_counts and _text(raw):
+        count = len(re.findall(r'^[ \t]*库存[ \t]*\d+[ \t]*件[ \t\r]*$', raw, flags=re.MULTILINE))
+        if count:
+            observed_counts.append(count)
+    if not observed_counts:
+        issues.append('缺少原货源可供或全部规格的观察总数，不能核对规格是否录全。')
+    # Existing capture summaries count available rows. They may omit sold-out rows.
+    if any(type(count) is not int or count not in (len(result), available) for count in observed_counts):
+        issues.append('售卖规格总数与原货源观察汇总不一致。')
+    if 'colourCount' in availability and (type(availability['colourCount']) is not int
+            or availability['colourCount'] != len({color for color, _ in result})):
+        issues.append('货源颜色总数与原货源观察汇总不一致。')
+    if 'sizeCountPerColour' in availability:
+        expected = availability['sizeCountPerColour']
+        sizes_by_colour = {}
+        for color, _ in result:
+            sizes_by_colour[color] = sizes_by_colour.get(color, 0) + 1
+        if type(expected) is not int or any(count != expected for count in sizes_by_colour.values()):
+            issues.append('逐色尺码总数与原货源观察汇总不一致。')
+    return result
+
+
+def production_readiness(product):
+    """Compare the observed supplier matrix and exact seller SKU mappings in both directions."""
+    source = product.get('sourceImport')
+    source = source if isinstance(source, dict) else {}
+    amazon = source.get('amazon')
+    amazon = amazon if isinstance(amazon, dict) else {}
+    offer = _offer(product.get('sourceUrl'))
+    required = (bool(product.get('selectionHandoff')) or 'supplierAvailabilityEvidence' in product
+                or bool(offer and ('variants' in amazon or 'supplierVariantCoverage' in product)))
+    result = {'required': required, 'ready': True, 'issues': [], 'missing': [], 'excluded': [],
+              'observedCount': 0, 'skuCount': 0}
+    if not required:
+        return result
+    issues = result['issues']
+    supplier = source.get('supplier')
+    supplier = supplier.get('url') if isinstance(supplier, dict) else None
+    if supplier and _offer(supplier) != offer:
+        issues.append('档案采集货源与当前货源不一致。')
+    rows = _availability_rows(product, offer, issues)
+    result['observedCount'] = len(rows)
+    if not rows:
+        result['ready'] = False
+        return result
+
+    from delivery_export import export_variant_scope
+    try:
+        scoped, _ = export_variant_scope({**product, 'sourceImport': {**source, 'amazon': amazon}})
+        children = scoped['sourceImport']['amazon'].get('variants')
+    except TypeError:
+        children = None
+    matched, skus = set(), set()
+    if not isinstance(children, list) or not children:
+        issues.append('原父体缺少明确的可刊登子 SKU。')
+        children = []
+    known = [(child.get('sku'), child.get('asin')) for child in children if isinstance(child, dict)]
+    selections = amazon.get('listingEligibleVariants')
+    if selections is not None and (not isinstance(selections, list) or any(
+            not isinstance(selection, dict) or not (selection.get('sku') or selection.get('asin'))
+            or not any((not selection.get('sku') or selection['sku'] == sku)
+                       and (not selection.get('asin') or selection['asin'] == asin) for sku, asin in known)
+            for selection in selections)):
+        issues.append('刊登规格选择包含无法匹配到原档案的子 SKU 或 ASIN。')
+    for child in children:
+        if not isinstance(child, dict):
+            issues.append('原父体子 SKU 记录格式无效。')
+            continue
+        sku = child.get('sku')
+        key = _variant_key(child.get('color_name') or child.get('color'), child.get('size_name') or child.get('size'))
+        if not _text(sku) or not all(key) or sku in skus or key in matched:
+            issues.append('原父体存在缺失或重复的子 SKU / 颜色尺码。')
+            continue
+        skus.add(sku)
+        matched.add(key)
+        row = rows.get(key)
+        if not row or row.get('stock') == 0 or _text(row.get('exclusionReason')):
+            issues.append(f'{sku} 没有可用于刊登的同色同尺码原货源记录。')
+    result['skuCount'] = len(skus)
+
+    for key, row in rows.items():
+        reason = row.get('exclusionReason')
+        if row.get('stock') == 0 or _text(reason):
+            result['excluded'].append({'color': row['color'], 'size': row['size'],
+                                       'reason': reason if _text(reason) else '原货源售罄'})
+        elif key not in matched:
+            result['missing'].append({'color': row['color'], 'size': row['size']})
+    if result['missing']:
+        labels = '、'.join(_label(row) for row in result['missing'][:4])
+        issues.append(f"原父体缺少 {len(result['missing'])} 个已观察供货规格（{labels}）。")
+    result['issues'] = list(dict.fromkeys(issues))
+    result['ready'] = not result['issues']
+    return result
+
+
+def require_production_readiness(product):
+    result = production_readiness(product)
+    if not result['ready']:
+        raise ValueError('货源规格待核对：' + ' '.join(result['issues']))
 
 
 def inspect(product):
@@ -80,11 +247,7 @@ def inspect(product):
         issues.append('采集货源与当前货源链接不一致，需重新核对')
     if not isinstance(coverage.get('evidence'), str) or not coverage['evidence'].strip():
         issues.append('缺少货源变体观察的来源证据')
-    try:
-        checked = datetime.fromisoformat(coverage.get('checkedAt', '').replace('Z', '+00:00'))
-        if checked.tzinfo is None:
-            raise ValueError('timezone missing')
-    except (TypeError, ValueError, AttributeError):
+    if not _timestamp(coverage.get('checkedAt')):
         issues.append('缺少有效的货源变体观察时间')
 
     options = {}

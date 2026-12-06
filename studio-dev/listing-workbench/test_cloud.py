@@ -17,7 +17,7 @@ class CloudTests(unittest.TestCase):
             self.assertFalse(handler.secure_request())
         with patch.dict(os.environ, {'JUNFEI_TRUST_PROXY': '1'}):
             self.assertTrue(handler.secure_request())
-            self.assertEqual(handler.origin(), 'http://127.0.0.1:18765')
+            self.assertEqual(handler.origin(), 'https://203.0.113.10')
             handler.client_address = ('198.51.100.1', 1234)
             self.assertFalse(handler.secure_request())
 

@@ -24,7 +24,8 @@
   "pricing": {
     "currency": "USD",
     "method": "unconfigured",
-    "minimum_margin": null
+    "minimum_margin": null,
+    "apparel_billing_basis": "actual_weight"
   },
   "images": {
     "enabled": false,
@@ -35,7 +36,9 @@
     "supplier_image_policy": "requires_review",
     "codex_tools": {
       "enabled": false
-    }
+    },
+    "variant_image_policy": "colour-main-shared-secondary-v1",
+    "automatic_recolour": false
   },
   "publishing": {
     "platform": "junfei",

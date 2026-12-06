@@ -97,10 +97,30 @@ export function verifyRequiredAttributesReadback(source,planned){
 
 export async function readRequiredAttributesSource(page,input,publishId){
  const token='required-schema:'+Date.now()+':'+Math.random();
+ if(input.destination.countryCode==='US'){
+  await page.evaluate(installUsRequiredSchema,token);
+  try{const response=await readNativePublication(page,publishId);await page.waitForFunction(usRequiredSchemaReady,token,{timeout:20000});return{response,meta:await page.evaluate(()=>window.__usRequiredSchema.data)};}
+  finally{await page.evaluate(token=>{const s=window.__usRequiredSchema;if(s?.token===token){XMLHttpRequest.prototype.open=s.open;XMLHttpRequest.prototype.send=s.send;delete window.__usRequiredSchema;}},token);}
+ }
  await page.evaluate(installUkSchemaObservation,token);
  try{const s=await page.evaluate(ukSchemaObservationSnapshot,token);if(!s.present||s.token!==token||!s.bindings.open||!s.bindings.send)throw Error('必填schema观察未绑定');
   const response=await readNativePublication(page,publishId);await page.waitForFunction(ukSchemaObservationReady,token,{timeout:20000});return{response,meta:await page.evaluate(()=>window.__ukSchema.data)};
  }finally{await page.evaluate(releaseUkSchemaObservation,token);}
+}
+
+export function installUsRequiredSchema(token){
+ if(window.__usRequiredSchema)throw Error('已有美国原刊登schema观察');
+ const open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send,targets=new WeakMap();
+ const state={token,open,send,data:null,error:null};window.__usRequiredSchema=state;
+ const hookedOpen=function(m,u,...rest){const url=new URL(u,location.href);if(String(m).toUpperCase()==='GET'&&url.origin==='https://app.junfeikuajing.com'&&url.pathname==='/api/amazon/category/get-product-type'&&url.searchParams.get('country_code')==='US')targets.set(this,url);return open.call(this,m,u,...rest);};
+ const hookedSend=function(body){const url=targets.get(this);if(url)this.addEventListener('loadend',()=>{
+  try{const r=JSON.parse(this.responseText),meta=r?.data;if(this.status!==200||r?.code!==0||meta?.country_code!=='US'||meta.locale!=='en_US'||!meta.hash||!meta.product_type_name||(url.searchParams.get('product_type_name')&&url.searchParams.get('product_type_name')!==meta.product_type_name))throw Error('美国原刊登schema响应身份不符');state.data=meta;}catch(error){state.error=error.message;}
+ },{once:true});return send.call(this,body);};
+ state.hookedOpen=hookedOpen;state.hookedSend=hookedSend;XMLHttpRequest.prototype.open=hookedOpen;XMLHttpRequest.prototype.send=hookedSend;
+}
+export function usRequiredSchemaReady(token){
+ const s=window.__usRequiredSchema;if(!s||s.token!==token||XMLHttpRequest.prototype.open!==s.hookedOpen||XMLHttpRequest.prototype.send!==s.hookedSend)throw Error('美国schema观察绑定变化');
+ if(s.error)throw Error(s.error);return Boolean(s.data);
 }
 
 export function patchRequiredAttributesSavePayload(body,plan){
@@ -142,13 +162,14 @@ function installGuardBody(plan){
   const language=url.pathname==='/api/common/language-by-market'&&value&&Object.keys(value).length===0;
   const keys=['seller_id','country_code','primary_category_name','product_type_name','brand'];
   const check=url.pathname==='/api/amazon/category/upc-exemption/check'&&value&&JSON.stringify(Object.keys(value).sort())===JSON.stringify(keys.sort())&&
-   value.seller_id===plan.source.seller_id&&value.country_code===plan.source.country_code&&value.primary_category_name==='Fashion'&&value.product_type_name===plan.source.product_type_name&&String(value.brand).toUpperCase()===String(plan.source.brand).toUpperCase();
+   value.seller_id===plan.source.seller_id&&value.country_code===plan.source.country_code&&['US','GB'].includes(plan.source.country_code)&&value.primary_category_name===(plan.source.country_code==='US'?'Clothing':'Fashion')&&value.product_type_name===plan.source.product_type_name&&String(value.brand).toUpperCase()===String(plan.source.brand).toUpperCase();
   if(language||check){state.readOnlyQueries.push({method,url:url.href,payload:value,observedAt:new Date().toISOString()});return true;}return false;
  };
  const hookedOpen=function(m,u,...rest){targets.set(this,{method:String(m).toUpperCase(),url:new URL(u,location.href)});return open.call(this,m,u,...rest);};
  const hookedSend=function(body){const r=targets.get(this);if(!r||['GET','HEAD'].includes(r.method)||readonly(r.method,r.url,body))return send.call(this,body);
   try{if(state.error||state.requests.length||r.method!=='POST'||r.url.href!=='https://app.junfeikuajing.com/api/amazon/goods/publish/json-update')throw Error('拦截非原任务保存或重复写入');
-   const payload=patchRequiredAttributesSavePayload(JSON.parse(body),plan),entry={method:r.method,url:r.url.href,payload,sentAt:new Date().toISOString(),response:null};state.requests.push(entry);
+   const preview=JSON.parse(body);if(plan.preserveEmptyParentPartNumber===true)state.parentPartNumberPreview=preview.part_number;
+   const payload=patchRequiredAttributesSavePayload(preview,plan),entry={method:r.method,url:r.url.href,payload,sentAt:new Date().toISOString(),response:null};state.requests.push(entry);
    this.addEventListener('loadend',()=>{let body;try{body=JSON.parse(this.responseText);}catch{}entry.response={httpStatus:this.status,body};},{once:true});return send.call(this,JSON.stringify(payload));
   }catch(e){state.error=e.message;throw e;}};
  state.hookedOpen=hookedOpen;state.hookedSend=hookedSend;XMLHttpRequest.prototype.open=hookedOpen;XMLHttpRequest.prototype.send=hookedSend;
@@ -162,7 +183,7 @@ export function createSourcePreservingSaveGuard(patchFunction,stateName){
  if(typeof patchFunction!=='function'||!/^__[A-Za-z]+$/.test(stateName))throw Error('保存观察编译参数无效');
  return new Function('plan','const patchMainImageSavePayload='+patchMainImageSavePayload.toString()+';const patchRequiredAttributesSavePayload='+patchFunction.toString()+';return ('+installGuardBody.toString().replaceAll('__requiredAttributesSave',stateName)+')(plan);');
 }
-export const requiredAttributesSaveSnapshot=new Function('const snapshot=('+mainImageSaveGuardSnapshot.toString().replaceAll('__mainImageSave','__requiredAttributesSave')+')();snapshot.readOnlyQueries=window.__requiredAttributesSave?.readOnlyQueries||[];return snapshot;');
+export const requiredAttributesSaveSnapshot=new Function('const snapshot=('+mainImageSaveGuardSnapshot.toString().replaceAll('__mainImageSave','__requiredAttributesSave')+')();snapshot.readOnlyQueries=window.__requiredAttributesSave?.readOnlyQueries||[];if(Object.hasOwn(window.__requiredAttributesSave||{},"parentPartNumberPreview"))snapshot.parentPartNumberPreview=window.__requiredAttributesSave.parentPartNumberPreview;return snapshot;');
 export const requiredAttributesConfirmationStable=new Function('expectedGuardId','return ('+mainImageSaveConfirmationStable.toString().replaceAll('__mainImageSave','__requiredAttributesSave')+')(expectedGuardId);');
 const guardOk=(s,id)=>s?.present&&s.guardId===id&&s.prototypeBound&&s.fetchBound&&!s.requests.length&&!s.error;
 
@@ -176,9 +197,9 @@ export function nativeSourceSaveReady(p){
   ![...document.querySelectorAll('.el-message-box')].some(e=>e.getBoundingClientRect().width);
 }
 
-export async function submitNativeRequiredAttributesSave(page,input,record,persist,{source,planned,amendment,armSaveIntent,replaceMain,replaceMains,replaceAdditional,replaceParentMain}){
+export async function submitNativeRequiredAttributesSave(page,input,record,persist,{source,planned,amendment,armSaveIntent,replaceMain,replaceMains,replaceAdditional,replaceParentMain,preserveEmptyParentPartNumber,preserveDerivedModelSku}){
  const j=record.requiredAttributeRepair;if(!j||j.saveIntent||j.nativeRequests?.length||typeof armSaveIntent!=='function')throw Error('必填保存缺少点击前持久意图回调或已有意图');
- const plan={source,guardId:amendment.id,variationFields:input.destination.variationFields,replaceMain,replaceMains,replaceAdditional,replaceParentMain,attributes:{parent:planned.extra.attributes,children:Object.fromEntries(planned.items.map(r=>[String(r.id),r.extra.attributes]))}};
+ const plan={source,guardId:amendment.id,variationFields:input.destination.variationFields,replaceMain,replaceMains,replaceAdditional,replaceParentMain,preserveEmptyParentPartNumber,preserveDerivedModelSku,attributes:{parent:planned.extra.attributes,children:Object.fromEntries(planned.items.map(r=>[String(r.id),r.extra.attributes]))}};
  await page.waitForFunction(nativeSourceSaveReady,{url:'https://www.junfeikuajing.com/#/amazon/product/'+source.id+'?type=publish',store:input.store,title:source.title,skus:source.items.map(r=>r.sku)},{timeout:60000});
  try{const installed=await page.evaluate(installRequiredAttributesSaveGuard,plan),proof=await page.evaluate(requiredAttributesSaveSnapshot);
   if(!installed?.installed||!guardOk(proof,amendment.id))throw Error('必填保存护栏未绑定，未点击');j.guardInstallProof=proof;await persist();

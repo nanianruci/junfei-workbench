@@ -35,7 +35,7 @@ function agentTaskStageOrder(task){
 }
 async function agentCopyHandoffDialog(task,epoch){
  const modal=document.getElementById('modal');
- modal.innerHTML=`<h2>原选品任务接续到文案</h2><p>${esc(task.productName)} · ${esc(task.profile.store)} · ${esc(task.profile.marketplace)}</p><p>保存前重新核验当前选品和货源资料。通过后只在原任务排队，点击“开始”才调用研究与文本服务；文案仍须采用和审核。</p><p class="notice">本次范围不含生图、导出、上传、ERP保存或发布。人民币金额只是预算记录，不是账单硬上限；外部服务可能收费，缺报价时不能保证实际费用不超过此数。</p><form id="agentCopyHandoffForm"><label class="field">本任务预算（人民币）<input id="agentCopyHandoffBudget" type="number" min="0.01" step="0.01" required></label><label class="field">已核验竞品 ASIN（可空，最多5个）<input id="agentCopyHandoffAsins" value="${esc((task.researchAsins||[]).join(', '))}"></label><p class="sub">留空时沿用可用研究，或从已采集前台观察中找研究候选。没有候选会停止，不伪造竞品。</p><label><input id="agentCopyHandoffConsent" type="checkbox" required> 我同意此任务使用已配置的研究与文本服务，并理解预算记录不是费用硬上限。</label><div class="actions" style="margin-top:14px"><button class="btn" type="button" id="agentCopyHandoffCancel">取消</button><button class="btn primary" type="submit" id="agentCopyHandoffSave">保存并排队，不立即执行</button></div></form>`;
+ modal.innerHTML=`<h2>原选品任务接续到文案</h2><p>${esc(task.productName)} · ${esc(task.profile.store)} · ${esc(task.profile.marketplace)}</p><p>保存前重新核验当前选品和货源资料。通过后只在原任务排队，点击“开始”后用档案里的关键词和评论生成文案；文案仍须采用和审核。</p><p class="notice">本次范围不含生图、导出、上传、ERP保存或发布。人民币金额只是预算记录，不是账单硬上限；外部服务可能收费，缺报价时不能保证实际费用不超过此数。</p><form id="agentCopyHandoffForm"><label class="field">本任务预算（人民币）<input id="agentCopyHandoffBudget" type="number" min="0.01" step="0.01" required></label><label class="field">已核验竞品 ASIN（可空，最多5个）<input id="agentCopyHandoffAsins" value="${esc((task.researchAsins||[]).join(', '))}"></label><p class="sub">留空时使用档案中已有的竞品资料。</p><label><input id="agentCopyHandoffConsent" type="checkbox" required> 我同意此任务使用已配置的文本模型，并理解预算记录不是费用硬上限。</label><div class="actions" style="margin-top:14px"><button class="btn" type="button" id="agentCopyHandoffCancel">取消</button><button class="btn primary" type="submit" id="agentCopyHandoffSave">保存并排队，不立即执行</button></div></form>`;
  let active=true,busy=false;
  const form=document.getElementById('agentCopyHandoffForm'),save=document.getElementById('agentCopyHandoffSave');
  modal.addEventListener('close',()=>{active=false},{once:true});
@@ -106,8 +106,8 @@ function renderAgentCenter(){
  <section class="panel box"><h2>店铺与站点</h2><p class="sub">每个账号独立保存。每个任务锁定创建时的档案，后续修改不会影响旧任务。</p>
  <form id="agentProfileForm"><div class="agent-fields">
  <label class="field">已有档案<select id="agentSavedProfile"><option value="">新建店铺档案</option></select></label>
- <label class="field">档案名称<input name="name" required maxlength="200" value="示例店铺-美国 · US" placeholder="例如 店铺A · 美国站"></label>
- <label class="field">钧飞ERP实际店铺名<input name="store" required maxlength="200" value="示例店铺-美国"></label>
+ <label class="field">档案名称<input name="name" required maxlength="200" value="示例简称护照4-美国 · US" placeholder="例如 店铺A · 美国站"></label>
+ <label class="field">钧飞ERP实际店铺名<input name="store" required maxlength="200" value="示例简称护照4-美国"></label>
  <label class="field">站点<select name="marketplace">${['US','UK','DE','FR','IT','ES','JP','CA','AU','IN','MX','BR'].map(s=>`<option ${s==='US'?'selected':''}>${s}</option>`).join('')}</select></label>
  <label class="field">运费模板<input name="shippingTemplate" required maxlength="200" value="Migrated Template"></label>
  <label class="field">每子变体库存<input name="quantity" type="number" value="88" min="0" max="1000000" step="1" required></label>
@@ -117,17 +117,15 @@ function renderAgentCenter(){
  <label class="field agent-field-wide">使用店铺<select name="profileId" required id="agentTaskProfile"><option value="">请先保存店铺档案</option></select></label>
  <label class="field agent-field-wide">正式ERP目标<select name="erpDestinationId" id="agentTaskErpDestination" disabled><option value="">请选择本账号正式采集目标</option></select><small>选择后直接带出店铺与站点，沿用交付页配置，不重复建档。</small></label>
  <label class="field agent-field-wide">产品<select name="productId"><option value="">从选品开始（执行器待接通）</option>${state.products.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.sku||p.id)}</option>`).join('')}</select></label>
- <label class="field agent-field-wide">执行范围<select name="taskMode"><option value="erp_draft">正式ERP草稿交付：成品预检 → 采集/原回执核对</option><option value="inspect">准备检查：查缺项，不生成不发布</option><option value="production">研究与文案准备（历史流程兼容）</option></select></label>
+ <label class="field agent-field-wide">执行范围<select name="taskMode"><option value="erp_draft">正式ERP草稿交付：成品预检 → 采集/原回执核对</option><option value="inspect">准备检查：查缺项，不生成不发布</option><option value="production">文案准备（使用档案研究资料）</option></select></label>
  <label class="field">目标款数<input name="targetCount" type="number" min="1" max="30" step="1" value="1" required></label>
  <label class="field">AI 预算（人民币）<input name="budgetCny" type="number" min="0.01" step="0.01" placeholder="启用 AI 时必填"></label>
  </div><label class="field"><span>任务目标</span><textarea name="goal" required maxlength="2000" placeholder="例如：检查这款产品能否制作美国站Listing，整理缺项；合格后导出。"></textarea></label>
  <label style="display:block;margin:12px 0"><input type="checkbox" name="aiPlanning"> 使用AI拆解目标（开始执行后调用一次已配置的文本模型，会产生服务商费用）</label>
  <label style="display:block;margin:12px 0"><input type="checkbox" name="autoSourcing" checked> 自动核查1688货源（默认开启；读取已填链接，或对已采集候选前三条做只读详情检查；不采用候选、不改价格/重量）</label>
- <label style="display:block;margin:12px 0"><input type="checkbox" name="autoResearch"> 自动获取竞品正文、反查词并分析（生产任务可用；使用卖家精灵额度及付费文本模型，费用待账单核实；已有可用研究不重查）</label>
- <label class="field">竞品ASIN（可留空，先生成核验计划）<input name="researchAsins" maxlength="200" placeholder="核验后填写1–5个，例如 B0XXXXXXXX"></label>
  <label style="display:block;margin:12px 0"><input type="checkbox" name="autoListing"> 生产流程缺文案时自动生成待审核草稿（资料和关键词需齐全；含候选、编辑等多次付费文本请求，费用未知，不硬性封顶；失败不自动重试）</label>
  <label style="display:block;margin:12px 0"><input type="checkbox" name="startImmediately"> 创建后立即开始固定流程（创建成功后自动启动；仍会在每个阶段按资料、预算和证据门槛停止）</label>
- <p class="sub">选择现有单款时数量填1；从选品开始可记录批量目标。启用AI规划、自动竞品研究或自动文案必须填写预算；平台费率和多轮调用成本尚未接入，预算不是硬性封顶。默认固定规则不产生模型费用；本版不自动生图。创建任务后点击“开始”执行。</p>
+ <p class="sub">选择现有单款时数量填1；从选品开始可记录批量目标。启用AI规划或自动文案必须填写预算；平台费率和多轮调用成本尚未接入，预算不是硬性封顶。默认固定规则不产生模型费用；本版不自动生图。创建任务后点击“开始”执行。</p>
  <button class="btn primary" style="margin-top:12px" type="submit">创建任务</button></form></section>
  <section class="panel box"><h2>任务列表</h2><div id="agentSummary" class="sub" aria-live="polite">正在读取任务统计…</div><button class="btn primary" id="agentStartQueued" type="button" style="margin:8px 0">启动全部待开始任务</button><button class="btn" id="agentPauseRunning" type="button" style="margin:8px 0 8px 8px">暂停全部执行中任务</button><div id="agentTasks" aria-live="polite">正在读取…</div><div id="agentCliTasks"></div></section>
  <section class="panel box" id="agentImageSection"><h2>图片与换色任务</h2><div id="agentImageTasks" aria-live="polite">正在读取…</div></section>
@@ -138,7 +136,7 @@ function renderAgentCenter(){
  void window.refreshStoreRotationSetup(()=>view==='agent'&&agentEpoch===epoch);
  const taskForm=document.getElementById('agentTaskForm');
  if(typeof mountPublicationTasks==='function')void mountPublicationTasks(document.getElementById('publicationTasks'));
- let sourcingOptedOut=false;const syncSourcingToggle=()=>{const formal=taskForm.elements.taskMode.value==='erp_draft',production=taskForm.elements.taskMode.value==='production';taskForm.elements.autoSourcing.disabled=!production;taskForm.elements.autoSourcing.checked=production&&!sourcingOptedOut;for(const key of ['aiPlanning','autoResearch','autoListing']){taskForm.elements[key].disabled=formal;if(formal)taskForm.elements[key].checked=false}};
+ let sourcingOptedOut=false;const syncSourcingToggle=()=>{const formal=taskForm.elements.taskMode.value==='erp_draft',production=taskForm.elements.taskMode.value==='production';taskForm.elements.autoSourcing.disabled=!production;taskForm.elements.autoSourcing.checked=production&&!sourcingOptedOut;for(const key of ['aiPlanning','autoListing']){taskForm.elements[key].disabled=formal;if(formal)taskForm.elements[key].checked=false}};
  taskForm.elements.autoSourcing.addEventListener('change',()=>{if(taskForm.elements.taskMode.value!=='inspect')sourcingOptedOut=!taskForm.elements.autoSourcing.checked});
  taskForm.elements.taskMode.addEventListener('change',syncSourcingToggle);syncSourcingToggle();
  if(state.products.some(p=>p.id===selected))taskForm.elements.productId.value=selected;
@@ -151,17 +149,17 @@ function renderAgentCenter(){
  };
  document.getElementById('agentSaveDefaultProfile').onclick=async()=>{
   const form=document.getElementById('agentProfileForm'),button=document.getElementById('agentSaveDefaultProfile');
-  const data={name:'示例店铺-美国 · US',store:'示例店铺-美国',marketplace:'US',shippingTemplate:'Migrated Template',quantity:88,mode:'draft'};
+  const data={name:'示例简称护照4-美国 · US',store:'示例简称护照4-美国',marketplace:'US',shippingTemplate:'Migrated Template',quantity:88,mode:'draft'};
   button.disabled=true;try{await agentApi('profile',data);toast('默认店铺档案已保存');await agentRefresh(epoch)}catch(error){toast(error.message)}finally{button.disabled=false}
  };
  taskForm.onsubmit=async event=>{
   event.preventDefault();const form=event.target,button=form.querySelector('button');button.disabled=true;
   try{
    await flushWorkspace();
-   const data=Object.fromEntries(new FormData(form));data.aiPlanning=form.elements.aiPlanning.checked;data.autoListing=form.elements.autoListing.checked;data.autoResearch=form.elements.autoResearch.checked;data.autoSourcing=form.elements.autoSourcing.checked;const startImmediately=form.elements.startImmediately.checked;
+   const data=Object.fromEntries(new FormData(form));data.aiPlanning=form.elements.aiPlanning.checked;data.autoListing=form.elements.autoListing.checked;data.autoSourcing=form.elements.autoSourcing.checked;const startImmediately=form.elements.startImmediately.checked;
    data.targetCount=Number(data.targetCount);data.budgetCny=data.budgetCny?Number(data.budgetCny):null;
-   if((data.aiPlanning||data.autoResearch||data.autoListing)&&data.budgetCny===null){
-    throw new Error('启用AI规划、自动竞品研究或自动文案前，请先填写任务预算（人民币）');
+   if((data.aiPlanning||data.autoListing)&&data.budgetCny===null){
+    throw new Error('启用AI规划或自动文案前，请先填写任务预算（人民币）');
    }
    const result=await agentApi('create',data);agentSelectedTask=result.task.id;
    if(startImmediately){await agentApi('start',{id:agentSelectedTask});toast('任务已创建并开始执行')}else toast('任务已创建，点击开始执行');
@@ -181,7 +179,7 @@ async function agentRefresh(epoch){
   const previousProfile=profileSelect.value,previousTask=taskSelect.value;
   const options=data.profiles.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.marketplace)}</option>`).join('');
   profileSelect.innerHTML='<option value="">新建店铺档案</option>'+options;taskSelect.innerHTML='<option value="">请选择店铺档案</option>'+options;
-  const defaultProfile=data.profiles.find(p=>p.store==='示例店铺-美国'&&p.marketplace==='US');
+  const defaultProfile=data.profiles.find(p=>p.store==='示例简称护照4-美国'&&p.marketplace==='US');
   const defaultButton=document.getElementById('agentSaveDefaultProfile');
   if(defaultButton){defaultButton.disabled=Boolean(defaultProfile);defaultButton.textContent=defaultProfile?'默认档案已保存':'一键保存默认档案';}
   profileSelect.value=previousProfile;taskSelect.value=previousTask||data.profiles[0]?.id||'';
@@ -198,7 +196,7 @@ async function agentRefresh(epoch){
   taskSelect.onchange=syncErpTargets;document.getElementById('agentTaskForm').elements.taskMode.onchange=syncErpTargets;syncErpTargets();
   profileSelect.onchange=()=>{
    const profile=data.profiles.find(p=>p.id===profileSelect.value),form=document.getElementById('agentProfileForm');
-  for(const key of ['name','store','shippingTemplate','marketplace','quantity','mode'])form.elements[key].value=profile?.[key]??({name:'示例店铺-美国 · US',store:'示例店铺-美国',shippingTemplate:'Migrated Template',marketplace:'US',quantity:88,mode:'draft'}[key]||'');
+  for(const key of ['name','store','shippingTemplate','marketplace','quantity','mode'])form.elements[key].value=profile?.[key]??({name:'示例简称护照4-美国 · US',store:'示例简称护照4-美国',shippingTemplate:'Migrated Template',marketplace:'US',quantity:88,mode:'draft'}[key]||'');
   };
   const summary=data.summary||{};document.getElementById('agentSummary').textContent=`待开始 ${summary.queued||0} · 执行中 ${summary.running||0} · 暂停 ${summary.paused||0} · 待补齐 ${summary.blocked||0} · 需核对 ${summary.needs_review||0} · 完成 ${summary.done||0}`;
   const followup=data.publicationFollowup,followupBox=document.getElementById('publicationFollowup');
@@ -256,8 +254,8 @@ async function agentShowDetail(epoch){
   document.getElementById('agentDetail').innerHTML=`<h2>${esc(task.productName)} · ${esc(agentLabels[task.status]||task.status)}</h2>${agentStageBar(task)}<p>${esc(task.goal)}</p>${agentSelectionObservationPanel(task.selectionObservations,task.productName)}${agentSelectionRankSuggestionPanel(task.selectionEvidenceDraft)}${agentSourceReviewPanel(task.sourceCandidateReviews)}${agentResearchCandidatePanel(task.researchCandidateSelection)}${task.researchReportAvailable?'<button class="btn" id="agentViewResearch">查看研究报告与来源</button>':''}${task.researchPlanAvailable?'<button class="btn" id="agentViewResearchPlan" style="margin-left:8px">查看/下载竞品核验计划</button>':''}${task.sourcingPlanAvailable?'<button class="btn" id="agentViewSourcingPlan" style="margin-left:8px">查看/下载1688搜索计划</button>':''}${task.listingDraftAvailable?`<div class="actions" style="margin:12px 0"><button class="btn primary" id="agentViewDraft">查看生成文案草稿</button></div>`:''}<p>引擎：${task.aiPlanning?'AI目标规划 + 固定工具执行':'固定规则工具执行'} · ${task.paidSpendCny===null?'文本调用费用待服务商账单核实':'尚无已记录的付费调用'}</p>${task.aiUsage?`<p class="sub">文案模型用量：${esc(task.aiUsage.model||'模型未知')} · 输入 ${esc(task.aiUsage.usage.prompt_tokens??task.aiUsage.usage.input_tokens??'待服务商返回')} tokens · 输出 ${esc(task.aiUsage.usage.completion_tokens??task.aiUsage.usage.output_tokens??'待服务商返回')} tokens · 费用未从账单核实</p>`:''}<div style="margin-top:16px">${Object.entries(task.results).map(([key,result])=>`<div class="agent-step"><strong>${esc(agentStageLabel(key,result,task))} · ${result.skipped?'未执行':result.ok?'完成检查':'待补齐'}</strong>${key==='facts'&&result.selection?.skipped?`<p>沿用既有产品，本任务未执行自动选品，不计为新入选。</p>`:''}${result.summary?`<p>${esc(result.summary)}</p>`:''}${result.issues?.length?`<ul>${result.issues.map((s,i)=>`<li>${esc(s)} <button class="btn" data-agent-need="${key}-${i}">弹窗查看怎么补</button></li>`).join('')}</ul>`:''}${result.note?`<p>${esc(result.note)}</p>`:''}${agentPricingPanel(result)}${agentGeneratedGalleryStatus(result)}${result.imageRuns?.length?`<details><summary>已有图片任务（${result.activeImageRuns||0}个进行中，${result.imageRunsAwaitingAttention||0}个待核对）</summary><pre>${esc(result.imageRuns.map(r=>`任务 ${r.id||'未知'} · 槽位 ${r.slot??'未知'} · ${r.status||'未知'}${r.jobIds?.length?` · 外部任务 ${r.jobIds.join(', ')}`:r.jobId?` · 外部任务 ${r.jobId}`:''}${r.error?` · ${r.error}`:''}`).join('\n'))}</pre><small>这里只显示当前账号已保存的任务，不会重试或再次提交生图。</small></details>`:''}${result.steps?`<details><summary>任务规划</summary><pre>${esc(JSON.stringify(result.steps,null,2))}</pre></details>`:''}${result.sourcingSearchPlan?`<div class="actions" style="margin:10px 0"><a class="btn" href="${esc(result.sourcingSearchPlan.keywordUrl)}" target="_blank" rel="noreferrer">打开1688关键词搜索</a><a class="btn" href="${esc(result.sourcingSearchPlan.imageSearchUrl)}" target="_blank" rel="noreferrer">打开1688以图搜款入口</a></div><small>${esc(result.sourcingSearchPlan.warning)}</small>`:''}${agentObservedCandidatePanel(result.sourcingSearchPlan)}${task.autoResearch&&result.researchSearchPlan?`<div class="actions" style="margin:10px 0"><a class="btn" href="${esc(result.researchSearchPlan.amazonUrl)}" target="_blank" rel="noreferrer">打开Amazon前台竞品搜索</a><a class="btn" href="${esc(result.researchSearchPlan.sellerSpriteUrl)}" target="_blank" rel="noreferrer">打开SellerSprite入口</a></div><small>${esc(result.researchSearchPlan.warning)}</small><button class="btn" id="agentSetResearchAsins" style="margin:8px 0">填写已核验竞品ASIN</button>`:''}</div>`).join('')}</div><details style="margin-top:16px"><summary>完整执行记录（${task.events.length}条）</summary><pre>${esc(task.events.map(e=>new Date(e.at*1000).toLocaleString('zh-CN')+' '+e.message).join('\n'))}</pre></details>`;
   if(agentCanPrepareCopyHandoff(task)||task.executionScope==='selection_to_copy'){
    const panel=document.createElement('section');panel.className='notice';panel.style.margin='12px 0';
-   const note=document.createElement('p');note.textContent=task.executionScope==='selection_to_copy'?'本任务只接续到文案。图片、导出与ERP不在本次范围内；预算仅为记录，不是费用硬上限。':'已有选品任务可在当前证据通过后接续研究和文案，保留同一任务的核验记录。';panel.appendChild(note);
-   if(agentCanPrepareCopyHandoff(task)){const button=document.createElement('button');button.className='btn primary';button.textContent='接续竞品研究与文案';button.onclick=()=>agentCopyHandoffDialog(task,epoch);panel.appendChild(button)}
+   const note=document.createElement('p');note.textContent=task.executionScope==='selection_to_copy'?'本任务只接续到文案。图片、导出与ERP不在本次范围内；预算仅为记录，不是费用硬上限。':'已有选品任务可在当前证据通过后使用档案资料接续文案，保留同一任务的核验记录。';panel.appendChild(note);
+   if(agentCanPrepareCopyHandoff(task)){const button=document.createElement('button');button.className='btn primary';button.textContent='接续文案';button.onclick=()=>agentCopyHandoffDialog(task,epoch);panel.appendChild(button)}
    if(agentCanPreviewImages(task)){const button=document.createElement('button');button.className='btn';button.textContent='查看图片准备清单（不作图）';button.onclick=()=>agentImagePreparationDialog(task,epoch);panel.appendChild(button)}
    document.getElementById('agentDetail').querySelector('h2').after(panel);
   }
@@ -355,7 +353,7 @@ async function agentSetResearchAsins(task,epoch){
  const candidates=[];const add=(asin,label)=>{asin=String(asin||'').toUpperCase();if(/^[A-Z0-9]{10}$/.test(asin)&&!candidates.some(x=>x.asin===asin))candidates.push({asin,label})};
  for(const item of (task.selectionObservations||[])){if(item.captureType==='browser_sellersprite_search')for(const row of (item.sellerSprite?.rows||[]))add(row.asin,'SellerSprite观察');if(item.captureType==='browser_front_search')for(const row of (item.search?.results||[]))add(row.asin,'Amazon前台观察')}
  const observed=candidates.length?`<p>以下是扩展采集到的未核验观察，请你逐项确认同款关系和排名后再勾选：</p><div style="max-height:180px;overflow:auto">${candidates.map(x=>`<label style="display:block;margin:7px 0"><input type="checkbox" data-observed-asin="${x.asin}"> ${x.asin} · ${x.label}</label>`).join('')}</div>`:'';
- modal.innerHTML=`<h2>填写已核验竞品 ASIN</h2><p>只填写你已在当前站点 Amazon 前台和 SellerSprite 人工核验过的 ASIN，1–5个；保存后点击“更新资料重检”才会调用研究服务。</p>${observed}<input id="agentResearchAsinsInput" class="field" style="width:100%;padding:10px" placeholder="也可手动填写，例如 B0XXXXXXXX, B0YYYYYYYY"><div class="actions"><button class="btn" id="agentAsinsClose">取消</button><button class="btn primary" id="agentAsinsSave">保存</button></div>`;
+ modal.innerHTML=`<h2>填写已核验竞品 ASIN</h2><p>只填写你已在当前站点 Amazon 前台和 SellerSprite 人工核验过的 ASIN，1–5个；需将选品资料导入产品档案，再点击“更新资料重检”。</p>${observed}<input id="agentResearchAsinsInput" class="field" style="width:100%;padding:10px" placeholder="也可手动填写，例如 B0XXXXXXXX, B0YYYYYYYY"><div class="actions"><button class="btn" id="agentAsinsClose">取消</button><button class="btn primary" id="agentAsinsSave">保存</button></div>`;
  modal.showModal();
  document.getElementById('agentAsinsClose').onclick=()=>modal.close();
  document.getElementById('agentAsinsSave').onclick=async()=>{

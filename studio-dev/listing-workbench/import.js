@@ -277,3 +277,56 @@ drawRows=function(){
  }
  updateProductTableControls();
 };
+
+// Complete selection dossiers have a separate import path that never collects data.
+const beforeSelectionHandoffEnhance = enhance;
+enhance = function () {
+  beforeSelectionHandoffEnhance();
+  if (view !== 'products' || document.getElementById('selectionHandoffImport')) return;
+  const button = document.createElement('button');
+  button.id = 'selectionHandoffImport'; button.className = 'btn';
+  button.textContent = '导入选品资料包'; button.onclick = showSelectionHandoffImport;
+  document.querySelector('.titlebar .actions')?.prepend(button);
+};
+async function handoffRequest(path, data) {
+  const response = await fetch('/api/selection-handoff/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || '选品资料交接失败');
+  return result;
+}
+function showSelectionHandoffImport() {
+  const modal = document.getElementById('modal');
+  modal.innerHTML = '<h2>导入选品资料包</h2><p>导入选品阶段保存的货源、图片、规格、尺码、报价及研究资料，工作台直接复用。预览和导入不会访问亚马逊、1688或卖家精灵。</p><label>选品交接 JSON<input id="handoffFile" type="file" accept="application/json,.json"></label><p id="handoffPreview" role="status"></p><div class="actions"><button class="btn" id="handoffClose">关闭</button><button class="btn primary" id="handoffSave" disabled>导入当前账号</button></div>';
+  modal.showModal(); let bundle = null, replaceSha256 = null;
+  const status = modal.querySelector('#handoffPreview'), save = modal.querySelector('#handoffSave');
+  modal.querySelector('#handoffClose').onclick = () => modal.close();
+  modal.querySelector('#handoffFile').onchange = async event => {
+    bundle = null; save.disabled = true; status.textContent = '正在检查资料包…';
+    try {
+      const file = event.target.files[0]; if (!file) { status.textContent = ''; return; }
+      if (file.size > 16 * 1024 * 1024) throw Error('资料包超过16MB');
+      const parsed = JSON.parse(await file.text());
+      const result = await handoffRequest('preview', { bundle: parsed });
+      bundle = parsed; replaceSha256 = result.currentSha256; save.disabled = false;
+      save.textContent = replaceSha256 ? '更新原档案并保留历史' : '导入当前账号';
+      status.textContent = result.title + ' · ' + result.market + ' / ' + result.asin +
+        (result.completeness.complete ? '；资料项齐全。' : '；待补：' + result.completeness.missing.map(key => ({supplierAttributes:'货源属性',supplierImages:'货源图片',supplierVariants:'货源规格',sizeChart:'尺码表',purchaseQuote:'采购报价',amazonReference:'商品参考',keywords:'关键词',reviews:'评论'}[key] || key)).join('、')) + ' 本次未联网采集。';
+    } catch (error) { status.textContent = error.message; }
+  };
+  save.onclick = async () => {
+    if (!bundle) return; save.disabled = true;
+    try {
+      if (syncBusy || syncPending || syncConflict) throw Error('当前页面还有未保存或冲突的修改，请先处理后再导入');
+      const current = await fetch('/api/state'); if (!current.ok) throw Error('读取当前账号档案失败');
+      const snapshot = await current.json();
+      const result = await handoffRequest('import', { bundle, revision: snapshot.revision, replaceSha256 });
+      status.textContent = result.reused ? '资料包已存在，直接复用；未重复采集。' : '资料包已导入；未重复采集。';
+      const fresh = await fetch('/api/state'); if (!fresh.ok) throw Error('导入已受理，刷新列表失败，请重开产品档案');
+      const latest = await fresh.json();
+      state = latest.state; serverRevision = latest.revision; selected = result.productId;
+      modal.close(); go('products'); toast('选品资料已保存，工作台直接复用');
+    } catch (error) { status.textContent = error.message; save.disabled = false; }
+  };
+}

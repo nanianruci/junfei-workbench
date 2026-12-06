@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import {stageFinishedUploads} from './ego-collection-upload.mjs';
 import {collectInbox,collectionRows} from './ego-collection-inbox.mjs';
 import {submitNativeJoin} from './ego-native-transfer.mjs';
-import {queryDrafts,nativeDraftMatches} from './ego-collection-lookup.mjs';
+import {queryDrafts,nativeDraftMatches,collapsedNativeDraftMatches} from './ego-collection-lookup.mjs';
 import {prepareNativeDraft} from './ego-collection-prepare.mjs';
 import {patchDraftPayload} from './ego-finished-collection.mjs';
 import {saveDraft} from './ego-draft-save.mjs';
@@ -61,16 +61,24 @@ export async function runCollectionWorkflow(page,original,file,adapters={}){
    const rows=(await api.rows(page,input)).filter(r=>r.sourceMatch);if(rows.length!==1||!rows[0].join_platform.includes('amazon'))throw Error('原生转入结果尚未确认，保留原检查点，不重新转入');
    record.collection.row=rows[0];
    const after=await api.query(page,{title:input.goods.title});const candidates=after.filter(r=>!transfer.beforeDraftIds.includes(r.id)&&(!r.store||r.store===input.store));
-   const matched=[];for(const row of candidates){const data=await api.read(page,row.id);if(nativeDraftMatches(data.data,input))matched.push({row,data:data.data});}
+   const matched=[];
+   for(const row of candidates){
+    const data=(await api.read(page,row.id)).data;
+    if(nativeDraftMatches(data,input))matched.push({row,data});
+    else if(collapsedNativeDraftMatches(data,input,record.collection,transfer))matched.push({row,data,flattened:true});
+   }
    if(matched.length!==1)throw Error('原生转入后没有唯一的本款草稿，保留原编号，不重复创建');
    const found=matched[0];record.draftId=found.row.id;record.draftUrl='https://www.junfeikuajing.com/#/amazon/product/'+record.draftId+'?type=draft';
    Object.assign(transfer,{draftId:record.draftId,status:'native_join_verified',erpAssignedSku:found.data.sku,
-    identityProof:{id:found.row.id,skus:found.data.items.map(v=>v.sku),parentSku:input.goods.parentSku,collectionId:record.collection.id,sourceMatch:true},
-    reconciled:!transfer.response?.body||transfer.response.body.code!==0});await persist();
+    identityProof:{id:found.row.id,skus:found.flattened?[found.data.sku]:found.data.items.map(v=>v.sku),parentSku:input.goods.parentSku,collectionId:record.collection.id,sourceMatch:true},
+    reconciled:!transfer.response?.body||transfer.response.body.code!==0});
+   if(found.flattened)transfer.flattenedSingleSku=true;
+   await persist();
   }
   if(!transfer||transfer.collectionId!==record.collection.id||String(transfer.draftId)!==String(record.draftId))throw Error('缺少同一采集记录的原生草稿关联');
   await phase('native','原生草稿关联已核对',true);
   Object.assign(input.destination,record.resolvedDestination||{}, {draftId:record.draftId,erpAssignedSku:transfer.erpAssignedSku||input.destination.erpAssignedSku,nativeCollectionId:record.collection.id});
+  if(transfer.flattenedSingleSku)input.destination.flattenedSingleSku=true;
   let saved=await api.read(page,record.draftId),checks;
   try{checks=api.verify(saved,input,urls);}catch{}
   if(!checks){

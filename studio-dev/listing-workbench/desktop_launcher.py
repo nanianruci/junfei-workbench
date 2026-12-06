@@ -59,6 +59,7 @@ server.visual_studio.start_worker()
 server.colour_sets.start_worker()
 server.local_colour_tasks.start_worker()
 server.start_supplier_workers()
+server.product_production.start_workers()
 def open_ui():
     for _ in range(60):
         if ready():
@@ -67,4 +68,6 @@ def open_ui():
         time.sleep(.25)
     print('Desktop readiness timed out; inspect desktop.log', flush=True)
 threading.Thread(target=open_ui, daemon=True).start()
-http.serve_forever()
+from desktop_power import prevent_idle_sleep
+with prevent_idle_sleep():
+    http.serve_forever()

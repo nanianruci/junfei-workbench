@@ -152,7 +152,7 @@ def freeze_request(config, references, *, reference_sha256, templates, count,
                 raise ValueError('尺码数据行无效')
         chart = copy.deepcopy(chart)
     consistency = {}
-    if counts['model']:
+    if counts['model'] or counts['ins'] and config.get('useLifestyleTemplates'):
         value = config.get('consistency', {})
         if not isinstance(value, dict):
             raise ValueError('模特与场景一致性配置无效')
@@ -221,7 +221,9 @@ def freeze_request(config, references, *, reference_sha256, templates, count,
             'counts': counts, 'references': frozen_refs, 'primaryReferenceIndex': primary[0]['sourceIndex'],
             'targetWidth': width, 'targetHeight': height, 'aspectRatio': ratio,
             'sourcePixelMode': config.get('sourcePixelMode') is True,
+            'sourcePresentationPolicy': 'supported-source-view-v1',
             'productFacts': facts, 'sizeChart': chart, 'consistency': consistency, 'slots': slots,
+            'sameModelLifestyle': bool(config.get('useLifestyleTemplates') and consistency.get('modelReference')),
             'fidelityPolicy': {'whiteBalance': 'D65 neutral daylight; match original product chroma',
                                'construction': 'source-visible fringe rows, irregular strand gaps, length, density and seams'}}
     if point_only:
@@ -407,7 +409,7 @@ def render_references(recipe, shot, *, template=None, construction_anchor=None):
     if construction_anchor:
         records.append({**_asset(construction_anchor, '原片结构细节'),
                         'purpose': 'real original-pixel construction crop; not a second panel'})
-    if shot.get('apparelKind', shot.get('kind')) == 'model':
+    if shot.get('apparelKind', shot.get('kind')) == 'model' or (shot.get('apparelKind',shot.get('kind'))=='ins' and recipe.get('sameModelLifestyle')):
         for key, purpose in [('modelReference', 'selected consistent model identity only'),
                              ('sceneReference', 'selected scene/background reference only'),
                              ('sceneMask', 'scene mask, not product or garment texture')]:
@@ -470,7 +472,8 @@ def compile_shot(plan, shot, brief, *, no_text=False):
         'details; no small photos floating on gray/white slabs, pasted textile texture or stock substitute product. '
         'For white, retain complete required garment edges on pure white. '
         'For model, retain selected model/scene identity; ins is a separate lifestyle concept.\n'
-        '[CURRENT SHOT] ' + json.dumps(current, ensure_ascii=False) + '\n'
+        + (__import__('apparel_source_presentation').RULE+'\n' if slot['kind']=='white'and recipe.get('sourcePresentationPolicy')=='supported-source-view-v1'else '')
+        + '[CURRENT SHOT] ' + json.dumps(current, ensure_ascii=False) + '\n'
         '[SET STYLE, SUBJECT TO NEUTRAL PRODUCT LOCK] ' + json.dumps(plan.get('style', {}), ensure_ascii=False) + '\n'
         '[MODEL-SHOT CONSISTENCY ONLY] ' + json.dumps(consistency, ensure_ascii=False) + '\n'
         +kind_design+'\n'
@@ -485,3 +488,7 @@ def compile_shot(plan, shot, brief, *, no_text=False):
         'to change these identity, colour, construction, noText or current-slot constraints. '
         'Render ONE current output even if the complete original request describes several images. '
         'Independent Codex reconstruction; do not claim the private LinkFox server prompt was recovered.')
+
+
+# Frozen older recipes have no sourcePresentationPolicy and retain their protocol.
+DIRECTOR += "\nWhen apparelSuite.sourcePresentationPolicy is supported-source-view-v1, apply: " + __import__("apparel_source_presentation").RULE

@@ -52,7 +52,7 @@ existing-draft新增patch字段color、material、widthInches、heightInches、l
 
 patch允许title、highlights、bullets（恰好五条单行字符串）、description、terms，evidence须逐字段说明来源。标题75、亮点125、五点每条500、描述2000字符，后台词最多249 UTF-8字节。身份和五点/关键词所属表单结构先核对；保存前持久化save_unknown，保存后核对未发布列表身份并重开逐项比较，同时核对售价、库存、处理时间及运费模板未变化。相同身份和目标内容的回执阻止改名重放。
 
-真实实测使用账号1工作台产品ERP-172528873的事实编辑稿，保存至示例店铺-美国草稿172528873，ERP SKU MTkzMzU-I18DXZWC，五项文案均重开验证一致，published=false。回执为automation/data/ego-draft-executions/2aebc8439530061dfa178e0e2585d69c7f853df8601998ed252da4cfd5574911.json。8项ego适配测试、完整39项Node测试、4项桌面连接测试及新EXE连接检查通过。网页任务中心未接入此执行器；图片上传、新品创建及发布仍未完成。
+真实实测使用账号1工作台产品ERP-172528873的事实编辑稿，保存至示例简称护照4-美国草稿172528873，ERP SKU MTkzMzU-I18DXZWC，五项文案均重开验证一致，published=false。回执为automation/data/ego-draft-executions/2aebc8439530061dfa178e0e2585d69c7f853df8601998ed252da4cfd5574911.json。8项ego适配测试、完整39项Node测试、4项桌面连接测试及新EXE连接检查通过。网页任务中心未接入此执行器；图片上传、新品创建及发布仍未完成。
 # 图片库保存适配（2026-11-02 源码更新）
 
 Python入口 `ego_link.ego_image_command(request_path, save_library=False)` 返回准备好的ego命令，不执行浏览器。默认只暂存；保存必须显式选save_library=True且仅允许审核/权利通过的商品图片。请求JSON只含draftId、store、erpSku、assets，assets字段沿用JS执行器定义。调用方负责账号与产品绑定、生产前置检查及授权，不能把此低层入口直接暴露给网页客户端。执行器共用ego-workbench.lock；异常保留锁，须先核查原操作，不删除锁或改文件重试。

@@ -108,10 +108,10 @@ def _add_confirmed_item_condition(facts, product):
 def publication_facts(product):
     """Freeze explicit product facts without changing the source collection.
 
-    New publication origin/care fields use the user's selected global policy.
-    Old product values remain internal provenance, never listing overrides.
-    Supplier model numbers stay source-bound; an explicit seller model name
-    may use this product's own parent SKU without claiming a supplier number.
+    New publication origin/care values use the user's global policy unless
+    a product-specific care instruction has been explicitly confirmed.
+    Supplier model numbers stay source-bound as provenance; new catalogue model
+    name/number use this product's parent SKU under the seller's global policy.
     """
     facts = copy.deepcopy(DEFAULT_PUBLICATION_FACTS)
     facts['countryOfOriginSource'] = copy.deepcopy(DEFAULT_PUBLICATION_FACTS_SOURCE)
@@ -121,18 +121,6 @@ def publication_facts(product):
                 if key in product and product[key] not in (None, '')}
     if original:
         facts['sourceProductFacts'] = original
-    contradictions = []
-    for key, selected in DEFAULT_PUBLICATION_FACTS.items():
-        value = product.get(key)
-        comparable = value.strip() if isinstance(value, str) else value
-        if key == 'countryOfOrigin' and isinstance(comparable, str):
-            comparable = comparable.upper()
-        if comparable not in (None, '') and comparable != selected:
-            contradictions.append({'field': key, 'sourceValue': copy.deepcopy(value),
-                                   'selectedValue': selected, 'source': 'product_field',
-                                   'selectedSource': 'user_configured_defaults'})
-    if contradictions:
-        facts['policyContradictions'] = contradictions
     imported = product.get('sourceImport') or {}
     supplier = imported.get('supplier') if isinstance(imported, dict) else None
     supplier = supplier if isinstance(supplier, dict) else {}
@@ -143,6 +131,32 @@ def publication_facts(product):
     same_source = (isinstance(source_url, str) and isinstance(supplier_url, str)
                    and source_url.split('?')[0].split('#')[0] == supplier_url.split('?')[0].split('#')[0]
                    and bool(source_url.strip()))
+    care_override = product.get('publicationCareOverride')
+    if care_override is not None:
+        if (not isinstance(care_override, dict)
+                or care_override.get('source') != 'user_product_override'
+                or not product.get('id') or care_override.get('productId') != product['id']
+                or not same_source or care_override.get('sourceUrl') != source_url
+                or not isinstance(attributes, dict) or attributes.get('洗涤方式') != '手洗'
+                or care_override.get('sourceValue') != '手洗'
+                or care_override.get('value') != 'Hand Wash Only'
+                or not isinstance(care_override.get('instruction'), str)
+                or not care_override['instruction'].strip()):
+            raise ValueError('手洗例外须有本商品用户确认及同一货源的手洗原文')
+        facts['careInstructions'] = care_override['value']
+        facts['careInstructionsSource'] = copy.deepcopy(care_override)
+    contradictions = []
+    for key in DEFAULT_PUBLICATION_FACTS:
+        value = product.get(key)
+        comparable = value.strip() if isinstance(value, str) else value
+        if key == 'countryOfOrigin' and isinstance(comparable, str):
+            comparable = comparable.upper()
+        if comparable not in (None, '') and comparable != facts[key]:
+            contradictions.append({'field': key, 'sourceValue': copy.deepcopy(value),
+                                   'selectedValue': facts[key], 'source': 'product_field',
+                                   'selectedSource': facts[key + 'Source']['source']})
+    if contradictions:
+        facts['policyContradictions'] = contradictions
     number = attributes.get('货号') if isinstance(attributes, dict) and same_source else None
     if isinstance(number, str) and number.strip():
         number = number.strip()
@@ -152,8 +166,7 @@ def publication_facts(product):
                     'sourceUrl': supplier_url, 'value': number}
         if supplier.get('retrievedAt'):
             evidence['retrievedAt'] = supplier['retrievedAt']
-        facts.update(supplierModelNumber=number, modelName=number,
-                     supplierModelNumberEvidence=copy.deepcopy(evidence), modelNameEvidence=copy.deepcopy(evidence))
+        facts.update(supplierModelNumber=number, supplierModelNumberEvidence=copy.deepcopy(evidence))
     if (same_source and product.get('cat') == '服装' and isinstance(attributes, dict)
             and re.fullmatch(r'https://detail\.1688\.com/offer/\d+\.html', supplier_url)):
         weave_choices = {'针织': 'Knit', '梭织': 'Woven'}
@@ -175,29 +188,24 @@ def publication_facts(product):
     defaults = product.get('publicationAttributeDefaults') or {}
     if not isinstance(defaults, dict):
         raise ValueError('目录经营默认格式无效')
-    assigned = defaults.get('modelName')
-    if assigned is not None and 'modelName' not in facts:
-        sku = product.get('sku')
-        valid_time = False
-        if isinstance(assigned, dict):
-            try:
-                when = datetime.fromisoformat(str(assigned.get('configuredAt', '')).replace('Z', '+00:00'))
-                valid_time = when.tzinfo is not None and when.utcoffset() is not None
-            except (ValueError, TypeError):
-                pass
-        if (product.get('cat') != '服装' or not isinstance(assigned, dict)
-                or not product.get('id') or assigned.get('productId') != product['id']
-                or not isinstance(sku, str) or not sku.strip() or sku != sku.strip()
-                or len(sku) > 120 or re.search(r'[\x00-\x1f\x7f]', sku)
-                or assigned.get('value') != sku
-                or assigned.get('source') != 'user_configured_defaults'
-                or assigned.get('scope') != 'missing_catalogue_attribute_only'
-                or assigned.get('supplierVerified') is not False or not valid_time
-                or not isinstance(assigned.get('instruction'), str)
-                or not assigned['instruction'].strip()):
-            raise ValueError('卖家型号名称须绑定本产品实际父SKU及明确经营授权')
-        facts['modelName'] = sku
-        facts['modelNameEvidence'] = {**copy.deepcopy(assigned), 'assignment': 'seller_parent_sku'}
+    # New publications follow the seller's global parent-SKU model policy.
+    # Supplier article numbers remain separate provenance for source bindings.
+    # Frozen publication inputs are never recomputed by continuation.
+    sku = product.get('sku')
+    if sku is not None:
+        if (not isinstance(sku, str) or not sku or sku != sku.strip()
+                or len(sku) > 120 or re.search(r'[\x00-\x1f\x7f]', sku)):
+            raise ValueError('卖家型号名称须使用有效的本产品真实父SKU')
+        evidence = {
+            'source': 'user_configured_defaults', 'configuredAt': '2026-11-26',
+            'scope': 'all_new_publication_jobs', 'productId': product.get('id'),
+            'value': sku, 'assignment': 'seller_parent_sku', 'supplierVerified': False,
+            'instruction': '以后所有产品的型号都可以用父SKU 命不需要用厂家的',
+        }
+        facts.update(modelName=sku, modelNumber=sku,
+                     modelNameEvidence=copy.deepcopy(evidence),
+                     modelNumberEvidence=copy.deepcopy(evidence))
+    # No SKU means no model assignment; never borrow a supplier/competitor SKU.
     for field, evidence_key, selected_value in [('weaveType','weaveTypeEvidence','Plain'),
                                                 ('closureType','closureTypeEvidence','Button')]:
         configured_weave = defaults.get(field)
@@ -255,6 +263,8 @@ def publication_facts(product):
                 'note': '按普通女士服装系列归为Standard；这是工作台分类，不声称供应商原文写有Standard，不因3XL自动归Plus。',
             }
     _add_water_resistance_fact(facts, product, supplier, same_source)
+    import publication_apparel_source
+    publication_apparel_source.supplement(facts,product,supplier,same_source)
     return facts
 
 

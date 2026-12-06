@@ -6,10 +6,16 @@ def main():
     p=argparse.ArgumentParser(description='钧飞工作台三功能：原模板套图、修图、原始GLSL换色；复用当前浏览器登录')
     p.add_argument('--job',type=Path,required=True,help='JSON: {jobs:[{productId,mode,source,brief,...}]}')
     p.add_argument('--space',type=int,required=True,help='当前任务的Ego TaskSpace ID')
-    p.add_argument('--page',default='p1');p.add_argument('--base',default='http://127.0.0.1:18769')
+    p.add_argument('--page',default='p1');p.add_argument('--base',default='http://127.0.0.1:18765')
     p.add_argument('--output',type=Path,required=True);p.add_argument('--timeout',type=int,default=1800)
-    args=p.parse_args();output=args.output.resolve();output.mkdir(parents=True,exist_ok=True)
+    p.add_argument('--reconcile-only',action='store_true',help='仅查询和下载已有taskId，不上传或提交新任务')
+    p.add_argument('--continue-tool-upgrade',action='store_true',help='仅接续后台明确允许版本升级的原工具失败，不重置图片或质检次数')
+    args=p.parse_args()
+    if args.continue_tool_upgrade and args.reconcile_only:raise ValueError('只读对账与工具接续不能混用')
+    output=args.output.resolve();output.mkdir(parents=True,exist_ok=True)
     data=json.loads(args.job.resolve().read_text('utf-8'))
+    stop_on_nonpass=data.get('stopOnNonPass',True)
+    if type(stop_on_nonpass)is not bool:raise ValueError('stopOnNonPass须为布尔值')
     jobs=data.get('jobs')
     if not isinstance(jobs,list) or not jobs:raise ValueError('job需要非空jobs列表')
     for job in jobs:
@@ -17,7 +23,7 @@ def main():
         for field in ('source','maskFile','targetReferenceFile'):
             if job.get(field):
                 path=Path(job[field]).expanduser().resolve()
-                if not path.is_file():raise ValueError('图片不存在：'+str(path))
+                if not path.is_file()and not args.reconcile_only:raise ValueError('图片不存在：'+str(path))
                 job[field]=str(path)
         if not job.get('source'):raise ValueError('每项需要source本地原图')
         extra=job.get('referenceFiles',[])
@@ -25,18 +31,19 @@ def main():
         resolved=[]
         for filename in extra:
             path=Path(filename).expanduser().resolve()
-            if not path.is_file():raise ValueError('补充原图不存在：'+str(path))
+            if not path.is_file()and not args.reconcile_only:raise ValueError('补充原图不存在：'+str(path))
             resolved.append(str(path))
         if 'referenceFiles'in job:job['referenceFiles']=resolved
     descriptor=output/'workbench-jobs.json'
     if descriptor.exists():
         old=json.loads(descriptor.read_text('utf-8'))
         if old['inputs']!=jobs or old['base']!=args.base.rstrip('/'):raise ValueError('此输出目录已绑定不同输入，请用新的版本目录')
-        old.update(space=args.space,page=args.page,timeout=args.timeout)
+        old.update(space=args.space,page=args.page,timeout=args.timeout,reconcileOnly=args.reconcile_only,continueToolUpgrade=args.continue_tool_upgrade)
         descriptor.write_text(json.dumps(old,ensure_ascii=False,indent=2),'utf-8')
     else:
+        if args.reconcile_only or args.continue_tool_upgrade:raise ValueError('原任务目录不存在，不能对账或接续')
         descriptor.write_text(json.dumps({'base':args.base.rstrip('/'),'space':args.space,'page':args.page,'output':str(output),
-            'timeout':args.timeout,'inputs':jobs,'jobs':[{'input':j,'requestId':uuid.uuid4().hex} for j in jobs]},ensure_ascii=False,indent=2),'utf-8')
+            'timeout':args.timeout,'stopOnNonPass':stop_on_nonpass,'inputs':jobs,'jobs':[{'input':j,'requestId':uuid.uuid4().hex} for j in jobs]},ensure_ascii=False,indent=2),'utf-8')
     # One fresh module per invocation; the durable descriptor carries resume state.
     wrapper=output/('run-'+uuid.uuid4().hex+'.mjs')
     helper=(Path(__file__).parent/'workbench_images.mjs').resolve().as_uri()

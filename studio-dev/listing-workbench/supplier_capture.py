@@ -202,12 +202,18 @@ def remember(supplier):
             (uuid.uuid4().hex, SCOPE, url, 'collected', time.time(), json.dumps(supplier, ensure_ascii=False)))
 
 
-def request(url):
+def request(url, *, refresh=None):
+    if refresh is not None:
+        import supplier_capture_refresh
+        return supplier_capture_refresh.request(url, refresh, __import__(__name__))
     url = canonical(url)
     with closing(connect()) as c:
         saved = c.execute('SELECT * FROM captures WHERE scope=? AND url=?', (SCOPE, url)).fetchone()
     if saved is not None and saved['state'] == 'collected':
         return {'status': 'collected', 'supplier': {**json.loads(saved['body']), 'reused': True}, 'id': saved['id']}
+    if saved is not None and saved["state"] in ("queued", "reading"):
+        kick()
+        return item(url)
     existing = cached_workspace(url)
     if existing:
         remember(existing)

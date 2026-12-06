@@ -45,3 +45,35 @@ class CandidateQuoteTests(unittest.TestCase):
         result = calculate({**self.spec, 'marketTotalUsd': 5}, self.config, self.root)
         self.assertFalse(result['positiveEstimatedMarketProfit'])
 
+    def test_authorized_apparel_actual_weight_needs_no_dimensions_for_us_and_uk(self):
+        config = json.loads(json.dumps(self.config))
+        config['pricing'].update(apparel_billing_basis='actual_weight',
+            apparel_billing_authorization={'instruction':'服装不需要包装尺寸 按照实重发布'})
+        spec = {k:v for k,v in self.spec.items() if k not in ('lengthCm','widthCm','heightCm')}
+        spec['packagedWeightG'] = 600
+        result = calculate(spec, config, self.root)
+        for market in ('US','UK'):
+            self.assertEqual(result['selected'][market]['billedWeightKg'], '0.6')
+            self.assertEqual(result['selected'][market]['billingBasis'], 'actual_weight')
+            self.assertEqual(result['selected'][market]['freightCny'], '58.0')
+        self.assertNotIn('lengthCm', result['inputs'])
+        self.assertEqual(result['billingBasisAuthorization'], config['pricing']['apparel_billing_authorization'])
+
+    def test_authorized_actual_weight_does_not_use_known_large_volume(self):
+        config = json.loads(json.dumps(self.config))
+        config['pricing']['apparel_billing_basis'] = 'actual_weight'
+        result = calculate({**self.spec, 'packagedWeightG':600,
+            'lengthCm':100, 'widthCm':100, 'heightCm':100}, config, self.root)
+        self.assertEqual(result['selected']['US']['billedWeightKg'], '0.6')
+
+    def test_actual_weight_still_rejects_missing_or_invalid_weight_and_non_apparel(self):
+        config = json.loads(json.dumps(self.config))
+        config['pricing']['apparel_billing_basis'] = 'actual_weight'
+        for weight in (0, True, None, 'unknown', 'NaN'):
+            with self.subTest(weight=weight), self.assertRaises(ValueError):
+                calculate({**self.spec, 'packagedWeightG':weight}, config, self.root)
+        with self.assertRaises(ValueError):
+            calculate({k:v for k,v in self.spec.items() if k!='packagedWeightG'}, config, self.root)
+        with self.assertRaisesRegex(ValueError,'非服装'):
+            calculate({**self.spec, 'productType':'general'}, config, self.root)
+

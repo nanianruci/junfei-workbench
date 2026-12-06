@@ -7,9 +7,23 @@ from PIL import Image
 REVIEW_RULE = '''This slot is the single size chart SHARED UNCHANGED across every colour/size variant by explicit user instruction. localPixelEvidence.sharedSizeChart is server verified against the current storyboard size_chart slot, locked master bytes and exact SHA256. Do not require its small product preview to match the target variant colour. Still compare every measurement, unit, label and readability to verifiedSizeEvidence/plannedCopy. Incorrect data, missing rows, unreadable text, altered source or damaged artwork remain blocking. This rule applies ONLY to the verified size-chart slot; all other garment colour/identity checks are unchanged.'''
 
 def layout_contract(chart):
+    if chart.get('style')=='measurement-table-v1':
+        return 'One square full-canvas factual size guide. Large exact sourced garment-measurement table with every intended size, original units and columns. Clear title and readable values. No product photograph, invented silhouette, body dimensions or unverified fit promises.'
     if chart.get('style')=='editorial-split-v1':
         return 'One square chart: left 50 percent is a large approved white-background merchandise preview, garment complete. Right 50 percent is a warm ivory panel, with SIZE & FIT and the cm subtitle at its top, and the four-column exact source-data table below. Fine brown rules, no large grey header band; one unit label. Data and merchandise fidelity remain binding.'
     return 'One square chart with a clear Size Guide title, original-source preview, and complete exact measurement table with original units.'
+
+def apply_layout(shot,chart):
+    # Compiler output and actual deterministic typesetter must share exact text.
+    shot['sizeLayoutPlannerOriginal']={k:copy.deepcopy(shot.get(k))for k in ('scene','camera','copy')}
+    shot['scene']=layout_contract(chart)
+    shot['camera']='Use the actual passed white merchandise preview when available; preserve natural proportions, no redraw.'
+    shot['copy']=['SIZE & FIT','Garment measurements / '+chart['units']]if chart.get('style')=='editorial-split-v1'else['Size Guide']
+    if chart.get('style')=='measurement-table-v1':
+        shot['camera']='Complete exact sourced size table, no product photograph or invented garment view.'
+        shot['copy']=['SIZE GUIDE','Garment measurements / '+chart['units'],'Compare with a similar garment before choosing your size.']
+    return shot
+
 
 def size_plan(recipe):
     chart=recipe['sizeChart'];source=recipe['primaryReferenceIndex']
@@ -47,13 +61,20 @@ def table(chart):
         values=[row['size'],*[row.get(key) for key in columns[1:]]]
         if any(v is None or not str(v).strip() for v in values):raise ValueError('尺码表数据不完整')
         rows.append(values)
-    return {'columns':columns,'rows':rows,'units':chart['units'],
+    result={'columns':columns,'rows':rows,'units':chart['units'],
         'measurementsScope':chart.get('sourceEvidence',{}).get('measurementsScope')}
+    from size_measurement_notes import notes
+    sourced_notes=notes(chart)
+    if sourced_notes:result['measurementNotes']=sourced_notes
+    return result
 
 def render_candidate(chart,source,index,cache):
     from product_artwork import compose_size_chart
     raw_source=io.BytesIO();source.save(raw_source,'PNG')
-    if chart.get('style')=='editorial-split-v1':
+    if chart.get('style')=='measurement-table-v1':
+        from size_chart_layouts import measurement_table
+        raw,layout=measurement_table(table(chart))
+    elif chart.get('style')=='editorial-split-v1':
         from size_chart_layouts import editorial
         raw,layout=editorial(source,table(chart))
     elif chart.get('style') in (None,'classic-v1'):

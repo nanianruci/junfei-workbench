@@ -1,5 +1,6 @@
 import copy
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,32 @@ import publication_skirt_facts as module
 
 
 class SkirtFactsTests(unittest.TestCase):
+    def faux_fixture(self):
+        source,product,receipt=self.fixture();supplier=product['sourceImport']['supplier']
+        supplier.update(title='女士优雅A字型皮裙长款半身裙',attributes={'货号':'K1','图案':'PU','流行元素':'纯色','风格':'优雅风'})
+        source['goods']['description']='Original source-supported facts\nStyle: High-waist A-line midi\n'
+        sha=hashlib.sha256(json.dumps({'url':supplier['url'],'title':supplier['title'],'attributes':supplier['attributes']},ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        source['publicationFacts'].update(boundSupplierSource={'sourceFactsSha256':sha},waterResistanceLevelSource={'basis':{'classification':'ordinary_apparel'}})
+        return source,product,receipt
+
+    def test_actual_faux_source_uses_pattern_field_and_keeps_unknown_closure(self):
+        source,product,_=self.faux_fixture();fact=module.derive(product,source)
+        self.assertEqual(fact['version'],'bound-skirt-catalogue-v3');self.assertEqual(fact['pattern']['sourceValue'],'纯色')
+        self.assertEqual(fact['closure']['value'],'Not specified');self.assertFalse(fact['closure']['physicalMechanismClaimed'])
+        self.assertFalse(fact['rise']['supplierVerified']);self.assertEqual(fact['rise']['sourceText'],source['goods']['description'])
+        for mutate in (lambda s,p:s['goods'].update(description='unknown rise'),lambda s,p:p['sourceImport']['supplier']['attributes'].update(门襟='拉链')):
+            s,p,_=self.faux_fixture();mutate(s,p)
+            with self.assertRaises(ValueError):module.derive(p,s)
+
+    def test_faux_local_failed_schema_can_recompile_before_any_external_save(self):
+        source,product,receipt=self.faux_fixture();prepared=receipt['usPrepare'];prepared.update(schemaValidation={'passed':False,'schemaHash':'hash','errors':['closure required']},preparedInput={'accountId':1,'productId':'p','jobId':'job'})
+        prepared['schemaObservation']['hash']='hash'
+        with tempfile.TemporaryDirectory()as directory:
+            folder=Path(directory);(folder/'receipt.json').write_text(json.dumps(receipt),encoding='utf-8')
+            def write(path,v):path.parent.mkdir(exist_ok=True,parents=True);path.write_text(json.dumps(v),encoding='utf-8')
+            module.append(1,{'id':'job','accountId':1,'productId':'p'},folder,{'input':source},product,write)
+            after=json.loads((folder/'receipt.json').read_text('utf-8'));self.assertNotIn('preparedInput',after['usPrepare'])
+            self.assertEqual(len(list((folder/'amendments').glob('*failed-local-schema.json'))),1)
     def fixture(self):
         url='https://detail.1688.com/offer/123.html'
         source={'accountId':1,'jobId':'job','productId':'p','sha256':'digest','goods':{'sourceUrl':url},

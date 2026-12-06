@@ -1,3 +1,6 @@
+import {applyConfirmedSkirtTargetAttributes} from './ego-skirt-attribute-repair.mjs';
+import {ordinaryUsCasualJacket,mapOrdinaryUkJacket,UK_JACKET} from './ego-uk-jacket-category.mjs';
+import {queryVerifiedCategoryPath} from './ego-category-path-query.mjs';
 // Prepare an existing native copy. No upload, copy, exemption application or
 // publish occurs here. All writes use the ERP's observed json-update Save.
 import {schemaVariation,chooseCategory,resolveCategoryHints,sameCategoryPath,requestRecommendationsForSourceTitle} from './ego-collection-prepare.mjs';
@@ -6,7 +9,12 @@ import {readPersistedDraft,verifyPersistedDraft,assertMainImageLocatorSchema} fr
 import {verifyRemoteAsset} from './ego-draft-images.mjs';
 import {validateSchemaAttributes} from './ego-schema-validator.mjs';
 import {ensureUkBrandExemption} from './ego-uk-exemption.mjs';
-import {supplementUkCoat} from './ego-uk-coat-attributes.mjs';
+import {mapUkReversibleJacketNeck,supplementUkCoat} from './ego-uk-coat-attributes.mjs';
+import {compileUkKnitCardiganAttributes} from './ego-uk-knit-cardigan-attributes.mjs';
+import {compileUkFauxMidiSkirtAttributes} from './ego-uk-faux-midi-skirt-attributes.mjs';
+import {ponchoOutfitAttributes} from './ego-poncho-outfit-attributes.mjs';
+import {unspecifiedSweatshirtWeave} from './ego-unspecified-sweatshirt-weave.mjs';
+import {ukBoundPolyesterKnitPullover} from './ego-uk-bound-polyester-knit-pullover.mjs';
 
 const clone=x=>JSON.parse(JSON.stringify(x));
 const present=x=>typeof x==='string'&&x.length>0;
@@ -189,6 +197,34 @@ export function supplementUkRequiredAttributes(attributes,input,meta,prepared,ca
  const schema=schemaObject(meta),props=schema?.properties;
  const resolve=definition=>definition?.$ref?.startsWith('#/$defs/')?schema.$defs?.[definition.$ref.slice(8)]:definition;
  if(hasUkLocale&&schema?.$defs?.marketplace_id?.default===target.marketplaceId)supplementUkMaterial(result,evidence,schema,target,resolve);
+ if(meta.product_type_name==='SKIRT'&&hasUkLocale){
+  const skirt=compileUkFauxMidiSkirtAttributes(input,meta,prepared,categoryChoice);
+  if(skirt){for(const[key,value]of Object.entries(skirt.attributes))if(!Object.hasOwn(result,key)){result[key]=value;evidence[key]=skirt.evidence[key];}return{attributes:result,evidence};}
+ }
+ if(meta.product_type_name==='COORDINATED_OUTFIT'&&hasUkLocale&&schema?.$defs?.marketplace_id?.default===target.marketplaceId){
+  const poncho=ponchoOutfitAttributes(input,meta,target,{uk:true,categoryChoice});
+  if(poncho){for(const[key,value]of Object.entries(poncho.attributes))if(!Object.hasOwn(result,key)){result[key]=value;evidence[key]=poncho.evidence[key];}return{attributes:result,evidence};}
+  const set=input.usPreparation?.coordinatedOutfitFacts;
+  const path='Fashion > Women > Clothing > Clothing Sets > Trouser & Top Sets';
+  if(!set)return{attributes:result,evidence};
+  const description=String(input.goods?.description||'').replace(/<br\s*\/?\s*>/gi,'\n');
+  const materials=[...description.matchAll(/^Material:[ \t]*([^\r\n]+)$/gm)];
+  if(set.source!=='bound_supplier_top_and_pants'||set.productId!==input.productId||set.sourceUrl!==input.goods.sourceUrl||
+   set.sourceUrl!==input.publicationFacts?.supplierModelNumberEvidence?.sourceUrl||set.supplierModel!==input.publicationFacts?.supplierModelNumber||
+   !/^[a-f0-9]{64}$/.test(set.rawEvidenceSha256||'')||set.components!=='上衣配阔腿裤套装'||
+   !sameCategoryPath(categoryChoice?.text||target.categoryHints?.path,path)||materials.length!==1||
+   !/^100% Polyester$/i.test(materials[0][1].trim())||!input.goods.manufacturer)throw Error('英国两件套额外属性缺少同货源、实际类目或唯一材质依据');
+  const loc=value=>({value,language_tag:target.languageTag,marketplace_id:target.marketplaceId});
+  const additions={item_type_name:[loc('Clothing Set')],manufacturer:[loc(input.goods.manufacturer)],
+   outer:[{material:[{value:materials[0][1].trim(),language_tag:target.languageTag}],marketplace_id:target.marketplaceId}]};
+  for(const [key,value]of Object.entries(additions)){
+   if(!props?.[key])throw Error('英国实际套装schema缺少 '+key);
+   if(!Object.hasOwn(result,key)){result[key]=value;evidence[key]={source:key==='item_type_name'?'bound_supplier_set_catalogue_classification':'frozen_original_product_facts',value:clone(value),
+    supplierSourceUrl:set.sourceUrl,supplierEvidenceSha256:set.rawEvidenceSha256,categoryPath:path,
+    ...(key==='manufacturer'?{sourceField:'goods.manufacturer',supplierVerified:false}:key==='outer'?{sourceField:'goods.description.Material',sourceValue:materials[0][1].trim()}:{inferred:true,sourceValue:set.components})};}
+  }
+  return{attributes:result,evidence};
+ }
  if(meta.product_type_name==='COAT'){
   const coat=supplementUkCoat(result,input,meta,prepared,categoryChoice);
   return{attributes:coat.attributes,evidence:{...evidence,...coat.evidence}};
@@ -201,9 +237,24 @@ export function supplementUkRequiredAttributes(attributes,input,meta,prepared,ca
   const halfZip=/^Style:[^\r\n]*\bhalf[- ]zip\b[^\r\n]*\bpullover\b/im.test(description)||hoodedHalfZip;
   const fauxSuedeButtonPullover=/^Style:[^\r\n]*\bpullover\b/im.test(description)&&/^Front: Four-button half placket\s*$/im.test(description)&&
    /^Faux suede made with polyester and elastane$/i.test(materials[0]?.[1].trim()??'');
-  if((halfZip||fauxSuedeButtonPullover)&&materials.length===1&&input.goods.manufacturer){
+  const supplierPullover=input.usPreparation?.sweatshirtFacts;
+  const boundQuarterZip=supplierPullover?.source==='bound_supplier_quarter_zip_sweatshirt'&&
+   supplierPullover.productId===input.productId&&supplierPullover.sourceUrl===input.goods.sourceUrl&&
+   supplierPullover.sourceFactsSha256===input.publicationFacts?.boundSupplierSource?.sourceFactsSha256&&
+   /^[a-f0-9]{64}$/.test(supplierPullover.sourceFactsSha256||'')&&supplierPullover.observedAt&&
+   supplierPullover.supplierModel===input.publicationFacts?.supplierModelNumber&&supplierPullover.humanReviewed===false&&
+   /^Style: Stand-collar quarter-zip pullover\r?$/im.test(description)&&
+   supplierPullover.frozenStyle==='Stand-collar quarter-zip pullover'&&materials.length===1&&
+   supplierPullover.frozenMaterial===materials[0][1].trim()&&/^Polyester-based ribbed fabric$/i.test(supplierPullover.frozenMaterial);
+  if(supplierPullover?.source==='bound_supplier_quarter_zip_sweatshirt'&&!boundQuarterZip)
+   throw Error('英国半拉链卫衣缺少原冻结同货源与材质依据');
+  const sourcedHoodedPullover=supplierPullover?.source==='bound_supplier_sweatshirt_observation'&&
+   supplierPullover.productId===input.productId&&supplierPullover.sourceUrl===input.goods.sourceUrl&&
+   /^Style: Hooded pullover with dropped shoulders\r?$/im.test(description)&&/^100% polyester$/i.test(materials[0]?.[1].trim()??'')&&
+   input.publicationFacts?.careInstructions==='Hand Wash Only';
+  if((halfZip||fauxSuedeButtonPullover||sourcedHoodedPullover||boundQuarterZip)&&materials.length===1&&input.goods.manufacturer){
    const loc=value=>({value,language_tag:target.languageTag,marketplace_id:target.marketplaceId});
-   const outerMaterial=fauxSuedeButtonPullover?'Synthetic':materials[0][1].trim();
+   const outerMaterial=fauxSuedeButtonPullover||boundQuarterZip?'Synthetic':materials[0][1].trim();
    const attrs={item_type_name:[loc('Sweatshirt')],manufacturer:[loc(input.goods.manufacturer)],
     outer:[{material:[{value:outerMaterial,language_tag:target.languageTag}],marketplace_id:target.marketplaceId}]};
    const confirmation=input.ukPreparation?.sweatshirtWeave;
@@ -214,21 +265,33 @@ export function supplementUkRequiredAttributes(attributes,input,meta,prepared,ca
    const supplied=supplierWeave?.source==='supplier_attribute'&&['织法','工艺'].includes(supplierWeave.field)&&
     supplierWeave.sourceUrl===input.goods.sourceUrl&&mappedWeave.has(supplierWeave.sourceValue)&&
     mappedWeave.get(supplierWeave.sourceValue)===supplierWeave.value;
-   const weave=confirmed?confirmation:supplierWeave;
-   if(confirmed||supplied){
+   const configured=(sourcedHoodedPullover||boundQuarterZip)&&!supplierWeave&&confirmation?.source==='user_configured_defaults'&&
+    confirmation.supplierVerified===false&&confirmation.scope==='missing_catalogue_attribute_only'&&
+    confirmation.productId===input.productId&&confirmation.sourceUrl===input.goods.sourceUrl&&confirmation.schemaHash===meta.hash;
+   const weave=confirmed||configured?confirmation:supplierWeave;
+   if(confirmed||supplied||configured){
     const definition=resolve(props?.weave_type?.items?.properties?.value);
     const accepts=definition?.enum?.includes(weave.value)||definition?.anyOf?.some(v=>v.enum?.includes(weave.value)||v.type==='string'&&!v.enum);
     if(!accepts)throw Error('英国卫衣实际类目不接受已核实的织法');
     attrs.weave_type=[loc(weave.value)];
    }
+   const unspecified=unspecifiedSweatshirtWeave(input,meta,target);
+   if(unspecified){if(attrs.weave_type)throw Error('已有真实织法，不以未说明覆盖');attrs.weave_type=[unspecified];}
    for(const [key,value] of Object.entries(attrs))if(!Object.hasOwn(result,key)){
     result[key]=value;
-    evidence[key]=key==='weave_type'?clone(weave):{
-     source:fauxSuedeButtonPullover?'frozen_original_faux_suede_pullover':'frozen_original_half_zip_pullover',value:clone(value)};
+    evidence[key]=key==='weave_type'?clone(unspecified?confirmation:weave):{
+     source:boundQuarterZip?'bound_supplier_quarter_zip_sweatshirt':sourcedHoodedPullover?'bound_supplier_sweatshirt_observation':fauxSuedeButtonPullover?'frozen_original_faux_suede_pullover':'frozen_original_half_zip_pullover',value:clone(value),
+     ...(boundQuarterZip?{supplierSourceUrl:supplierPullover.sourceUrl,sourceFactsSha256:supplierPullover.sourceFactsSha256,
+      ...(key==='manufacturer'?{sourceField:'goods.manufacturer',supplierVerified:false}:{}),
+      ...(key==='outer'?{sourceField:'frozenMaterial',sourceValue:supplierPullover.frozenMaterial,classification:'synthetic_fibre_no_percentage_claim'}:{})}:{})};
    }
   }
   return{attributes:result,evidence};
  }
+ const boundKnitPullover=ukBoundPolyesterKnitPullover(input,meta,target,categoryChoice);
+ if(boundKnitPullover){for(const[key,value]of Object.entries(boundKnitPullover.attributes))if(!Object.hasOwn(result,key)){result[key]=value;evidence[key]=boundKnitPullover.evidence[key];}return{attributes:result,evidence};}
+ const sourceCardigan=compileUkKnitCardiganAttributes(input,meta,prepared);
+ if(sourceCardigan){for(const [key,value]of Object.entries(sourceCardigan.attributes))if(!Object.hasOwn(result,key)){result[key]=value;evidence[key]=sourceCardigan.evidence[key];}return{attributes:result,evidence};}
  const sweaterDescription=String(input.goods?.description||'').replace(/<br\s*\/?\s*>/gi,'\n');
  const suppliedKnit=input.publicationFacts?.weaveTypeEvidence;
  const modelEvidence=input.publicationFacts?.supplierModelNumberEvidence;
@@ -385,6 +448,43 @@ export function supplementUkRequiredAttributes(attributes,input,meta,prepared,ca
    known('weave_type',weave.value,{source:'supplier_attribute',basis:clone(weave)});
   }
  }
+ const coldShoulder=input.usPreparation?.shirtFacts;
+ if(coldShoulder?.source==='bound_supplier_mens_ribbed_tank'){
+  const tank=coldShoulder;let tankCollarRule=false;
+  const visit=node=>{if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(visit);return;}
+   if(node.if?.properties?.shirt_form_type?.contains?.properties?.value?.enum?.includes('tank_top')){
+    const values=node.then?.properties?.collar_style?.items?.properties?.value?.enum;
+    if(values?.length===1&&values[0]==='Collarless')tankCollarRule=true;
+   }Object.values(node).forEach(visit);};visit(schema.allOf);
+  if(!hasUkLocale||!tankCollarRule||schema.$defs?.marketplace_id?.default!==target.marketplaceId||
+     tank.productId!==input.productId||tank.sourceUrl!==input.goods.sourceUrl||
+     tank.schemaHash!==input.destination.schemaHash||tank.supplierModel!==input.publicationFacts?.supplierModelNumber||
+     !/^[a-f0-9]{64}$/.test(tank.archiveSha256||'')||result.shirt_form_type?.[0]?.value!=='tank_top'||
+     !/^Fashion Men Clothing Activewear Shirts & Tees Sleeveless Tops$/i.test(categoryChoice?.text||'')||
+     !/^\d+(?:,\d+)+$/.test(categoryChoice?.value||'')||field('Neckline')!=='Round with a bound edge'||
+     field('Style')!=='Sleeveless with wide shoulder straps'||field('Texture')!=='Fine vertical ribs'||
+     field('Intended wearer')!=='Adult men')fail('collar_style','原男士背心、英国实际运动无袖节点和tank_top无领条件未共同核实');
+  known('collar_style','Collarless',{source:'actual_schema_tank_top_singleton',schemaHash:meta.hash,sourceValue:'tank_top'});
+  known('item_type_name','Vest',{source:'verified_category_mapping',targetCategory:clone(categoryChoice),sourceStyle:tank.style});
+  known('weave_type','Ribbed',{source:'frozen_description',path:'goods.description.Texture',sourceValue:field('Texture'),
+   note:'Rib texture classification from verified original product; no unspecified fiber share inferred.'});
+ }
+ if(coldShoulder?.source==='bound_supplier_cold_shoulder_shirt'){
+  const paths=tshirtPaths(),collar='Stand Collar',actualCollar=resolve(props?.collar_style?.items?.properties?.value);
+  const choices=actualCollar?.enum??actualCollar?.anyOf?.flatMap(branch=>branch.enum??[])??[];
+  if(!hasUkLocale||schema?.$defs?.marketplace_id?.default!==target.marketplaceId||!paths||
+     !/^Fashion Women Clothing Tops T-Shirts & Blouses T-Shirts$/i.test(categoryChoice?.text||'')||
+     !/^\d+(?:,\d+)+$/.test(categoryChoice?.value||'')||coldShoulder.productId!==input.productId||
+     coldShoulder.sourceUrl!==input.goods.sourceUrl||coldShoulder.sourceUrl!==input.publicationFacts?.supplierModelNumberEvidence?.sourceUrl||
+     coldShoulder.schemaHash!==input.destination?.schemaHash||coldShoulder.neck?.value!=='Mock Neck'||
+     coldShoulder.neck?.sourceTitle!=='立领露肩长袖'||!(/^[a-f0-9]{64}$/.test(coldShoulder.photo?.sha256||''))||
+     !choices.includes(collar)||field('Neckline')!=='Standing mock neck'||field('Body')!=='Ribbed'||
+     (result.collar_style&&result.collar_style[0]?.value!==collar)||result.shirt_form_type?.[0]?.value==='t_shirt')
+   fail('collar_style','同货源立领、原英国T-Shirts分类和当前Stand Collar枚举未同时核实');
+  known('collar_style',collar,{source:'bound_supplier_mock_neck_photo',basis:clone(coldShoulder.neck),photo:clone(coldShoulder.photo)});
+  known('item_type_name','T-Shirt',{source:'verified_category_mapping',...paths});
+  known('weave_type','Ribbed',{source:'frozen_description',path:'goods.description.Body',sourceValue:field('Body')});
+ }
  if(!Object.hasOwn(result,'manufacturer')){
   const value=input.goods?.manufacturer;if(typeof value!=='string'||!value.trim())fail('manufacturer','冻结goods.manufacturer为空，未补Generic');
   known('manufacturer',value,{source:'frozen_goods',path:'goods.manufacturer'});
@@ -397,9 +497,10 @@ export function supplementUkRequiredAttributes(attributes,input,meta,prepared,ca
     const values=node.then?.properties?.collar_style?.items?.properties?.value?.enum;if(values?.length===1&&values[0]==='Collarless')actualTshirtRule=true;
    }for(const value of Object.values(node))visit(value);
   };visit(schema.allOf);
-  if(!neck||!/^crew\s+neck$/i.test(neck)||!style||!/\bpullover\b/i.test(style)||!paths||conflict||!actualTshirtRule)fail('collar_style','仅可将准确T-Shirts、唯一Crew neck普通pullover且无翻折/立领冲突的原事实映射为实际schema的Collarless');
-  known('collar_style','Collarless',{source:'inferred_workbench_classification',inferred:true,rule:'crew_neck_tshirt_no_folded_collar_v1',
-   basis:'crew-neck ordinary T-shirt without folded/stand collar',sourceFields:{neckline:neck,style},...paths,note:'Workbench classification; not supplier literal text'});
+  const square=/^(?:Square neck|Wide rounded-corner square neck with narrow binding)$/i.test(neck||'');
+  if(!neck||!(/^crew\s+neck$/i.test(neck)||square)||!style||!/\bpullover\b/i.test(style)||!paths||conflict||!actualTshirtRule)fail('collar_style','仅可将准确T-Shirts、唯一Crew neck或明确Square neck普通pullover且无翻折/立领冲突的原事实映射为实际schema的Collarless');
+  known('collar_style','Collarless',{source:'inferred_workbench_classification',inferred:true,rule:square?'square_neck_tshirt_no_folded_collar_v1':'crew_neck_tshirt_no_folded_collar_v1',
+   basis:square?'square-neck ordinary T-shirt without folded/stand collar':'crew-neck ordinary T-shirt without folded/stand collar',sourceFields:{neckline:neck,style},...paths,note:'Workbench classification; not supplier literal text'});
  }
  if(!Object.hasOwn(result,'item_type_name')){
   const paths=tshirtPaths();if(!paths)fail('item_type_name','美国与已选英国节点须都明确以T-Shirts结尾');
@@ -413,7 +514,7 @@ export function supplementUkRequiredAttributes(attributes,input,meta,prepared,ca
   evidence['outer.material']={value:material,source:'frozen_description',path:'goods.description.Material',transformation:'original_material_text'};
  }
  if(!Object.hasOwn(result,'weave_type')){
-  const texture=field('Texture');if(!texture||!/^fine\s+ribbed$/i.test(texture))fail('weave_type','需要唯一已冻结Texture: Fine ribbed原文，未猜测Knit或Woven');
+  const texture=field('Texture');if(!texture||! /^(?:fine\s+ribbed|Fine vertical ribs; plain solid fabric)$/i.test(texture))fail('weave_type','需要唯一已冻结Texture: Fine ribbed原文，未猜测Knit或Woven');
   known('weave_type','Ribbed',{source:'frozen_description',path:'goods.description.Texture',sourceValue:texture,transformation:'original_ribbed_term_only',note:'No unsupported Knit/Woven classification'});
  }
  const explicit=input.ukPreparation?.waterResistanceLevel,frozen=input.publicationFacts?.waterResistanceLevel,water=explicit??frozen;
@@ -535,11 +636,13 @@ export function verifyUkDraft(response,prepared,urls,ui){
 }
 
 export async function chooseUkRecommendedCategory(candidates,input,record,persist,recommendationTitle=input.goods.title){
- const t=preparationTarget(input),hints=resolveCategoryHints(t.categoryHints,input.categoryHints,input.destination.categoryHints);
+ const t=preparationTarget(input);let hints=resolveCategoryHints(t.categoryHints,input.categoryHints,input.destination.categoryHints);
+ const jacketMapping=t.categoryHints?.path?null:mapOrdinaryUkJacket(candidates,input,record.sourceEvidence);
+ if(jacketMapping){hints={...hints,path:jacketMapping.targetPath};record.categoryMapping=jacketMapping;await persist();}
  if(record.categoryRecommendation)(record.categoryRecommendationHistory??=[]).push(record.categoryRecommendation);
  delete record.categoryChoice;
  record.categoryRecommendation={observedAt:new Date().toISOString(),draftId:String(record.draftId),store:t.storeName,countryCode:'GB',candidates:clone(candidates),hints:clone(hints),title:recommendationTitle};await persist();
- if(recommendationTitle!==input.goods.title&&candidates.filter(row=>sameCategoryPath(row.text,t.categoryHints?.path)).length!==1)
+ if(recommendationTitle!==input.goods.title&&candidates.filter(row=>sameCategoryPath(row.text,jacketMapping?.targetPath||t.categoryHints?.path)).length!==1)
   throw Error('英国 ERP 重新识别后仍未找到唯一的已核实类目');
  // US Pullovers and the actual GB women's Jumpers leaf describe the same
  // ordinary pullover family. Never substitute maternity/sport/sleeveless nodes.
@@ -691,9 +794,17 @@ async function prepareUkPage(page,input,record,persist){
    recommendationTitle=sourceTitle;
    candidates=await requestRecommendationsForSourceTitle(page,sourceTitle,input.goods.title,readRecommendations);
   }
+  const jacketSource=ordinaryUsCasualJacket(input,record.sourceEvidence);
+  if(jacketSource&&!candidates.some(row=>UK_JACKET.test(row.text.trim()))){
+   candidates=await queryVerifiedCategoryPath({path:jacketSource,draftId:record.draftId,record,candidates,
+    lookup:leaf=>requestRecommendationsForSourceTitle(page,leaf,input.goods.title,readRecommendations),persist,samePath:sameCategoryPath,restoreView:true});
+   recommendationTitle=jacketSource.split('>').at(-1).trim();
+  }
   const selected=await chooseUkRecommendedCategory(candidates,input,record,persist,recommendationTitle);
-  const selector=await page.evaluate(selected=>{const d=[...document.querySelectorAll('[role=dialog][aria-label="亚马逊产品类型推荐"]')].find(e=>e.getBoundingClientRect().width);const e=d?.querySelectorAll('label.el-radio')[selected.index],text=e?.innerText.split(/[\u3400-\u9fff]/)[0].replace(/[\uE000-\uF8FF]/g,' > ').replace(/\s+/g,' ').trim();if(!e||e.querySelector('input')?.value!==selected.value||text!==selected.text)throw Error('英国类目列表或节点变化');e.setAttribute('data-uk-category','true');e.scrollIntoView({block:'center',inline:'nearest'});return '[data-uk-category]';},selected);
-  await page.click(selector);
+  const selector=await page.evaluate(selected=>{const d=[...document.querySelectorAll('[role=dialog][aria-label="亚马逊产品类型推荐"]')].find(e=>e.getBoundingClientRect().width);const e=d?.querySelectorAll('label.el-radio')[selected.index],text=e?.innerText.split(/[\u3400-\u9fff]/)[0].replace(/[\uE000-\uF8FF]/g,' > ').replace(/\s+/g,' ').trim();const radio=e?.querySelector('input');if(!radio||radio.disabled||radio.value!==selected.value||text!==selected.text)throw Error('英国类目列表或节点变化');e.setAttribute('data-uk-category','true');e.scrollIntoView({block:'center',inline:'nearest'});return '[data-uk-category="true"]';},selected);
+  await page.focus(selector);
+  if(!await page.evaluate(value=>{const row=document.activeElement;return row?.matches('[data-uk-category="true"]')&&row.querySelector('input')?.value===value;},selected.value))throw Error('英国类目焦点未确认，未操作类目');
+  await page.press(selector,'Space');
   await page.waitForFunction(ukCategoryRadioReady,selected,{timeout:10000});
   record.categorySelectionObservation={value:selected.value,text:selected.text,radioChecked:true,observedAt:new Date().toISOString()};await persist();
   await page.click('[role=dialog][aria-label="亚马逊产品类型推荐"] .el-dialog__footer button:has-text("确定")');
@@ -717,6 +828,7 @@ export async function prepareUkDraft(page,input,record,persist,adapters={}){
  const imageHashes=async prepared=>{const unique=new Map();for(const a of prepared.assets)unique.set(a.sha256,a);record.imageChecks=[];for(const [sha256,asset]of unique){const remote=await api.remote(record.urls[sha256],asset);if(remote.sha256!==sha256||!(remote.bytes>0))throw Error('英国复制图片原文件哈希不符');record.imageChecks.push({sha256,url:record.urls[sha256],remote});await persist();}};
  const urls=record.urls,source=record.sourceEvidence.data||record.sourceEvidence;
  const validateAttributes=async(meta,records,prepared,field)=>{
+  if(record[field]?.passed===false){(record.attributeValidationHistory??=[]).push({field,validation:clone(record[field]),toolRevision:'bound_uk_openfront_coat_v1',at:new Date().toISOString()});await persist();}
   try{
    const proof=await api.validate(meta,records,prepared);
    if(!proof?.passed||proof.checkedCount!==records.length||proof.schemaHash!==meta?.hash)throw Error('英国真实schema校验未返回完整通过证明');
@@ -789,9 +901,10 @@ export async function prepareUkDraft(page,input,record,persist,adapters={}){
   // These two values come from the verified UK editor/schema. Exclude their
   // US forms before validating the remaining source facts against UK enums.
   const {brand,variation_theme,main_product_image_locator,...facts}=attributes||{};
-  const migrated={...migrateAttributes(facts,staged.meta,input.destination,p.destination),...clone(targetIdentityAttributes)};
+  const mapped=mapUkReversibleJacketNeck(facts,input,staged.meta,p,record.categoryChoice);
+  const migrated={...migrateAttributes(mapped,staged.meta,input.destination,p.destination),...clone(targetIdentityAttributes)};
   record.requiredAttributeEvidence??={};
-  try{const supplemented=supplementUkRequiredAttributes(migrated,input,staged.meta,p,record.categoryChoice);record.requiredAttributeEvidence[sku]=supplemented.evidence;return supplemented.attributes;}
+  try{const supplemented=supplementUkRequiredAttributes(migrated,input,staged.meta,p,record.categoryChoice);record.requiredAttributeEvidence[sku]=supplemented.evidence;const attrs=applyConfirmedSkirtTargetAttributes(supplemented.attributes,input,staged.meta,p.destination);if(input.publicationSkirtAttributeRepair)record.requiredAttributeEvidence[sku].confirmedSkirtFabric={value:input.publicationSkirtAttributeRepair.fabricType,source:input.publicationSkirtAttributeRepair.composition.kind==='bound_supplier_declared_composition'?'bound_supplier_declared_original_task_amendment':'user_confirmed_original_task_amendment',amendmentId:input.publicationSkirtAttributeRepair.id,supplierVerified:false};return attrs;}
   catch(error){if(error.ukRequiredAttributeEvidence)record.requiredAttributeEvidence[sku]=error.ukRequiredAttributeEvidence;throw error;}
  };
  let parentAttrs;const itemAttrs={};

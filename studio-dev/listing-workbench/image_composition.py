@@ -6,7 +6,7 @@ from collections import Counter, OrderedDict, deque
 
 from PIL import Image, ImageOps, ImageChops, ImageFilter
 
-POLICY = 'product-composition-v4'
+POLICY = 'product-composition-v7-clothing-bound-envelope'
 INSTRUCTION = ('COMPOSITION GATE: Make the sellable product visually substantial at thumbnail scale. '
                'Remove useless outer padding; do not place a small photograph inside a large grey/white card. '
                'Use a continuous edge-to-edge photograph for detail slots. Tighten scene framing so the actual '
@@ -38,6 +38,35 @@ def _component(mask, width, height):
     xs, ys = [i % width for i in best], [i // width for i in best]
     return len(best)/(width*height), [min(xs)/width, min(ys)/height,
                                      (max(xs)+1)/width, (max(ys)+1)/height]
+
+
+def _carrier_background(mask, width, height):
+    """Prove padding topology instead of counting disconnected pale fabric.
+
+    A carrier surrounding a photograph, or a letterbox/sidebar strip, has a
+    connected flat region reaching at least three canvas sides. Disconnected
+    highlights between knitted ribs are not a photo carrier. The existing
+    occupancy/blankness thresholds are applied to this actual carrier evidence.
+    """
+    remaining = {i for i, content in enumerate(mask) if not content}
+    carrier_pixels = 0; regions = []
+    while remaining:
+        seed = remaining.pop(); queue = deque([seed]); count = 0; sides = set()
+        while queue:
+            at = queue.popleft(); x, y = at % width, at // width; count += 1
+            if x == 0:sides.add('left')
+            if x == width-1:sides.add('right')
+            if y == 0:sides.add('top')
+            if y == height-1:sides.add('bottom')
+            for nx, ny in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+                other = ny*width+nx
+                if 0 <= nx < width and 0 <= ny < height and other in remaining:
+                    remaining.remove(other); queue.append(other)
+        if len(sides) >= 3:
+            carrier_pixels += count
+            regions.append({'pixels':count,'canvasSides':sorted(sides)})
+    return {'fraction':round(carrier_pixels/(width*height),4),'regions':regions,
+            'method':'connected_flat_background_reaching_three_canvas_sides'}
 
 
 def _neutral_frame(image):
@@ -74,7 +103,8 @@ def _neutral_frame(image):
             'texturedContentFraction': round(sum(matching(p) and ranges[i] >= 16
                 for i, p in enumerate(pixels))/len(pixels), 4),
             'blankFraction': round(1-sum(mask)/len(mask), 4),
-            'largestRegionFraction': round(area, 4), 'contentBox': box, 'allContentBox': all_box}
+            'largestRegionFraction': round(area, 4), 'contentBox': box, 'allContentBox': all_box,
+            'carrierBackground':_carrier_background(mask,width,height)}
 
 
 def _lower_continuation(image, human, cloth, base):
@@ -104,15 +134,36 @@ def _lower_continuation(image, human, cloth, base):
                          'addedPixels':int((growth & ~base).sum())}
 
 
-def _garment(image, kind):
+def _garment(image, kind, *, native_input=False):
     """Pinned SCHP/ATR model already shipped for local clothing automation."""
     import numpy as np
     import garment_auto
+    if kind=='set':
+        import numpy as np
+        from image_composition_unworn import carrier
+        sample=ImageOps.contain(image,(256,256)).convert('RGB')
+        with garment_auto.LOCK:
+            human=garment_auto.human_parser().predict(sample)
+            cloth=garment_auto.parser().predict(sample)
+        selected=((cloth>0)|np.isin(human,[4,5,6,7]))&~carrier(sample)
+        ys,xs=np.nonzero(selected)
+        box=[float(xs.min()/sample.width),float(ys.min()/sample.height),float((xs.max()+1)/sample.width),float((ys.max()+1)/sample.height)]if len(xs)else None
+        return {'model':'schp-atr+u2net-verified-sold-top-and-trousers','kind':kind,'coverage':float(selected.mean()),'box':box,'refinement':None}
+    import unworn_set_measurement
+    proof=unworn_set_measurement.for_pixels(image,kind)
+    if proof:return proof
     sample = ImageOps.contain(image, (256, 256)).convert('RGB')
     with garment_auto.LOCK:
-        labels = garment_auto.human_parser().predict(sample)
-        cloth = garment_auto.parser().predict(sample)
-        selected, _, _ = garment_auto.choose(cloth, kind, labels)
+        parser_input=image.convert('RGB') if native_input else sample
+        labels = garment_auto.human_parser().predict(parser_input)
+        cloth = garment_auto.parser().predict(parser_input)
+        fallback = garment_auto.dress_silhouette_candidate(cloth,labels) if kind=='full' else None
+        selected = fallback if fallback is not None else garment_auto.choose(cloth, kind, labels)[0]
+        native_count=int(selected.sum())
+        if native_input:
+            labels=np.asarray(Image.fromarray(labels.astype('uint8')).resize(sample.size,Image.Resampling.NEAREST))
+            cloth=np.asarray(Image.fromarray(cloth.astype('uint8')).resize(sample.size,Image.Resampling.NEAREST))
+            selected=np.asarray(Image.fromarray(selected.astype('uint8')).resize(sample.size,Image.Resampling.NEAREST))>0
     classes = {'upper': (4,), 'lower': (5, 6), 'full': (4, 7)}[kind]
     mask = np.isin(labels, classes)
     area, box = _component(mask.flatten().tolist(), sample.width, sample.height)
@@ -120,27 +171,37 @@ def _garment(image, kind):
     if cloth_area > area:
         area, box = cloth_area, cloth_box
     refinement=None
+    if fallback is not None:refinement={'method':'connected_primary_cloth_with_independent_dress_evidence','thresholdsChanged':False}
     if kind=='lower' and area < .25:
         continued,proof=_lower_continuation(sample,labels,cloth,mask|selected)
         refined_area,refined_box=_component(continued.flatten().tolist(),sample.width,sample.height)
         if refined_area > area:area,box,refinement=refined_area,refined_box,proof
-    return {'model': 'schp-atr-18-int8-static+u2net-clothes', 'kind': kind,
+    result={'model': 'schp-atr-18-int8-static+u2net-clothes', 'kind': kind,
             'coverage': round(area, 4), 'box': box, 'refinement':refinement}
+    if native_input:result['nativeParserInput']={'policy':'original-parser-input-v1','sourceSize':list(image.size),'measurementSize':list(sample.size),'classesAndThresholdsUnchanged':True,'nativeSelectedPixels':native_count}
+    return result
 
 
-def inspect(raw, *, role='supporting', garment_kind=None):
+def inspect(raw, *, role='supporting', garment_kind=None, native_input=False):
     if role not in ('main', 'supporting', 'detail', 'size_chart'):
         raise ValueError('图片构图检查图位无效')
-    if garment_kind not in (None, 'upper', 'lower', 'full'):
+    if garment_kind not in (None, 'upper', 'lower', 'full','set'):
         raise ValueError('图片构图检查商品类别无效')
+    if type(native_input)is not bool:raise ValueError('原尺寸识别策略必须明确')
+    native_input=native_input and role=='main'
+    policy='product-composition-v8-main-native-parser-input'if native_input else POLICY
     sha = hashlib.sha256(raw).hexdigest()
-    key = (POLICY, sha, role, garment_kind)
+    from source_main_measurement import measurement as source_measurement
+    source_geometry=source_measurement(sha,garment_kind,role)
+    if source_geometry:policy=('product-composition-v10-verified-owned-source-union'if source_geometry.get('coverageAggregation')=='all_independently_owned_verified_source_pixels_v1'and source_geometry.get('verifiedComponentCount',0)>1 else'product-composition-v9-verified-source-pixel-geometry')
+    key = (policy, sha, role, garment_kind, (source_geometry or {}).get('measurementSha256'))
     with _LOCK:
         if key in _CACHE:
             # Never let a caller mutate a cached passing result.
             import copy
             return copy.deepcopy(_CACHE[key])
-    result = {'policy': POLICY, 'sha256': sha, 'role': role, 'issues': []}
+    result = {'policy': policy, 'sha256': sha, 'role': role, 'issues': []}
+    detected_garment = None
     def fail(code, message):
         result['issues'].append({'code': code, 'severity': 'error', 'message': message})
     try:
@@ -160,12 +221,36 @@ def inspect(raw, *, role='supporting', garment_kind=None):
         if box:
             width, height = box[2]-box[0], box[3]-box[1]
             result['contentEnvelope'] = {'width': round(width,4), 'height': round(height,4)}
+            if role=='main'and garment_kind and (max(width,height)<.85 or min(width,height)<.65):
+                # Pale sleeves can be disconnected from the largest RGB-texture
+                # component. Only the SAME existing neural garment detector,
+                # above the unchanged main coverage gate, may extend its box.
+                detected_garment=source_geometry or _garment(image,garment_kind,**({'native_input':True}if native_input else{}))
+                garment_box=detected_garment.get('box')
+                if detected_garment.get('coverage',0)>=.25 and garment_box:
+                    supported=[min(box[0],garment_box[0]),min(box[1],garment_box[1]),max(box[2],garment_box[2]),max(box[3],garment_box[3])]
+                    width,height=supported[2]-supported[0],supported[3]-supported[1]
+                    result['frameEnvelopeRefinement']={'method':'same_native_garment_component_extends_texture_envelope',
+                        'originalBox':box,'garmentBox':garment_box,'measuredBox':supported,'thresholdsChanged':False}
+                    result['contentEnvelope']={'width':round(width,4),'height':round(height,4)}
             if role == 'main' and (max(width,height) < .85 or min(width,height) < .65):
                 fail('SUBJECT_TOO_SMALL', '主图主体偏小或过窄：减少无效留白并重新构图，保持真实比例和关键结构，禁止拉伸凑满。')
             elif role != 'size_chart' and role != 'main':
-                if (frame['blankFraction'] > .42 and width*height < .67
+                if (frame['carrierBackground']['fraction'] > .42 and width*height < .67
                         and min(width,height) < .80 and frame['largestRegionFraction'] > .035):
-                    fail('BOXED_SMALL_PHOTO', '图片为大块浅色/灰底套小画面：放大实际照片或细节，取消无意义底框及二次留白。')
+                    if role == 'supporting' and garment_kind and box[1] == 0 and box[3] == 1:
+                        # A full-height photograph against a quiet backdrop can
+                        # share an edge colour with the template's text area.
+                        detected_garment = _garment(image, garment_kind)
+                        garment_box = detected_garment.get('box')
+                        if (detected_garment.get('coverage', 0) >= .25 and garment_box
+                                and box[0] <= garment_box[0] < garment_box[2] <= box[2]):
+                            result['frameEnvelopeRefinement'] = {
+                                'method': 'full_height_photo_with_prominent_garment',
+                                'photoBox': box, 'garmentBox': garment_box, 'thresholdsChanged': False,
+                            }
+                    if 'frameEnvelopeRefinement' not in result:
+                        fail('BOXED_SMALL_PHOTO', '图片为大块浅色/灰底套小画面：放大实际照片或细节，取消无意义底框及二次留白。')
                 elif frame['blankFraction'] > .68 and width*height < .72:
                     fail('EXCESSIVE_WHITESPACE', '图片无效留白过多，商品或信息画面偏小，请沿原图位重新构图。')
             elif role == 'size_chart' and (width < .70 or height < .45):
@@ -177,7 +262,8 @@ def inspect(raw, *, role='supporting', garment_kind=None):
         # fabric surface. Detail images still receive the pixel framing checks
         # above and the separate source-bound semantic review.
         if garment_kind and role not in ('size_chart', 'detail') and not result['issues']:
-            garment = _garment(image, garment_kind)
+            from image_composition_unworn import measurement
+            garment = source_geometry or detected_garment or measurement(sha,garment_kind,role) or _garment(image, garment_kind,**({'native_input':True}if native_input else{}))
             result['garment'] = garment
             minimum = .25 if role == 'main' else .20 if role == 'detail' else .12
             if garment['coverage'] < minimum:
@@ -195,16 +281,21 @@ def inspect(raw, *, role='supporting', garment_kind=None):
     return result
 
 
-def check(raw, *, slot, product=None, size_chart=False, detail=False):
+def check(raw, *, slot, product=None, size_chart=False, detail=False, native_input=False):
     """Shared generation/export/ERP boundary. Metadata cannot override failure."""
+    commercial_role='size_chart'if size_chart else'main'if slot==0 else'detail'if detail else'supporting'
+    commercial=__import__('commercial_image_review').composition(raw,(product or{}).get('id'),commercial_role)
+    if commercial is not None:return commercial
     kind = None
     if product:
         import garment_auto
         value = garment_auto.category(product)
         if value != 'auto':
             kind = value
+        components=(product.get('packageContentsEvidence')or{}).get('components',[])
+        if len(components)==2 and (product.get('packageContentsEvidence')or{}).get('quantity')==2 and any('上衣'in str(c) for c in components)and any('裤'in str(c)for c in components):kind='set'
     role = 'size_chart' if size_chart else 'main' if slot == 0 else 'detail' if detail else 'supporting'
-    return inspect(raw, role=role, garment_kind=kind)
+    return inspect(raw, role=role, garment_kind=kind,**({'native_input':True}if native_input else{}))
 
 
 def require(raw, **context):

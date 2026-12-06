@@ -91,6 +91,27 @@ class FormatRecoveryTests(unittest.TestCase):
             conn.execute('UPDATE workspace SET body=? WHERE id=1',(json.dumps(state),))
         with self.assertRaisesRegex(ValueError,'原产品'): recovery.start(2,self.request)
 
+    def test_verified_two_piece_total_preserves_individual_items(self):
+        with jobs.database() as conn:
+            _, state = jobs.workspace(conn)
+            job = jobs.owned(conn, 2, self.job['id'])
+        product = state['products'][0]
+        supplier_url = product['sourceImport']['supplier']['url']
+        when = '2026-11-20T08:00:00Z'
+        original_parts = ['1 件灯芯绒上衣', '1 条阔腿裤']
+        product['selectionHandoff'] = {'bundle': {'procurementQuote': {
+            'conditions': '套装仅上衣与裤子', 'capturedAt': when, 'orderSubmitted': False}}}
+        product['packageContents'] = ' + '.join(original_parts)
+        product.pop('packageContentsEvidence')
+        job.update(error=recovery.COMPONENT_TOTAL_ERROR, inputSnapshot=jobs.input_snapshot(state, product, 'US'))
+        product['packageContents'] = '2 件（' + ' + '.join(original_parts) + '）'
+        product['packageContentsEvidence'] = {'source': 'supplier_package_components', 'sourceUrl': supplier_url,
+            'quantity': 2, 'components': original_parts, 'raw': '套装仅上衣与裤子', 'observedAt': when}
+        self.assertEqual(recovery.amended_snapshot(job, state)['product']['packageContents'], product['packageContents'])
+        product['packageContentsEvidence']['raw'] = '附赠其他商品'
+        with self.assertRaisesRegex(ValueError,'同一供应商'):
+            recovery.amended_snapshot(job, state)
+
     def test_once_started_different_request_cannot_replay(self):
         recovery.start(2,self.request)
         with self.assertRaisesRegex(ValueError,'已经存在'):

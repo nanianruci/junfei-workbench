@@ -11,6 +11,9 @@ import uuid
 
 def derive(product, source):
     supplier = product.get('sourceImport', {}).get('supplier', {})
+    if str(supplier.get('attributes',{}).get('衣长','')).startswith('长款('):
+        from publication_long_hooded_coat import derive as derive_long_hooded
+        return derive_long_hooded(product,source)
     url = source.get('goods', {}).get('sourceUrl')
     match = re.fullmatch(r'https://detail\.1688\.com/offer/([1-9]\d*)\.html', str(url))
     path = product.get('sourceEvidence', {}).get('completeSourceObservation')
@@ -141,6 +144,35 @@ def append_uk_weave(user, job, folder, packet, evidence, write_json):
     except (ValueError, TypeError, KeyError):
         raise ValueError('英国外套目录默认时间无效')
     us = receipt.get('usPublish') or {}
+    us_preparation = source.get('usPreparation') or {}
+    jacket = us_preparation.get('sweatshirtFacts') or {}
+    jacket_url = source.get('goods', {}).get('sourceUrl')
+    supplier_facts = source.get('publicationFacts') or {}
+    validation = prepared.get('schemaValidationBeforeSave') or {}
+    reversible_jacket = (
+        jacket.get('source') == 'bound_supplier_reversible_hooded_zip'
+        and jacket.get('productId') == source.get('productId')
+        and jacket.get('sourceUrl') == jacket_url
+        and bool(re.fullmatch(r'https://detail\.1688\.com/offer/\d+\.html', str(jacket_url)))
+        and bool(jacket.get('archiveTextSha256'))
+        and bool(jacket.get('supplierModel'))
+        and jacket['supplierModel'] == supplier_facts.get('supplierModelNumber')
+        and not supplier_facts.get('weaveTypeEvidence')
+        and prepared.get('categoryChoice', {}).get('text') == 'Fashion Women Clothing Coats Jackets & Gilets Jackets'
+        and any('weave_type' in str(error.get('message', '')) for error in validation.get('errors', []))
+    )
+    bound = supplier_facts.get('boundSupplierSource') or {}
+    ordinary_bound_coat = (
+        bound.get('source') == 'bound_supplier_source'
+        and bound.get('sourceUrl') == jacket_url
+        and bool(re.fullmatch(r'https://detail\.1688\.com/offer/\d+\.html', str(jacket_url)))
+        and bool(re.fullmatch(r'[a-f0-9]{64}', str(bound.get('sourceFactsSha256', ''))))
+        and (receipt.get('usPrepare') or {}).get('schemaObservation', {}).get('product_type_name') == 'COAT'
+        and (receipt.get('usPrepare') or {}).get('persistedSchemaValidation', {}).get('passed') is True
+        and bool(re.fullmatch(r'Fashion (?:Men|Women) Clothing Coats Jackets & Gilets (?:Coats|Jackets)',
+                             str(prepared.get('categoryChoice', {}).get('text', ''))))
+    )
+    verified_source = us_preparation.get('coatFacts', {}).get('productId') == source.get('productId') or reversible_jacket or ordinary_bound_coat
     if (any(x.get('accountId') != user for x in (source, receipt, job))
             or receipt.get('jobId') != job.get('id') or source.get('jobId') != job.get('id')
             or receipt.get('productId') != job.get('productId') or source.get('productId') != job.get('productId')
@@ -148,9 +180,9 @@ def append_uk_weave(user, job, folder, packet, evidence, write_json):
             or receipt.get('ukPublish') or receipt.get('ukCopy', {}).get('phase') != 'copy_verified'
             or us.get('phase') != 'publishing_verified' or not us.get('publishId')
             or meta.get('country_code') != 'GB' or meta.get('locale') != 'en_GB' or meta.get('product_type_name') != 'COAT'
-            or prepared.get('schemaValidationBeforeSave', {}).get('passed') is not False
+            or validation.get('passed') is not False
             or any(prepared.get(k) for k in ('saveIntendedAt','requestSent','submitted','response','preparedInput'))
-            or source.get('usPreparation', {}).get('coatFacts', {}).get('productId') != source.get('productId')):
+            or not verified_source):
         raise ValueError('仅可对同账号原英国COAT保存前失败预检追加目录默认，不重建刊登')
     amended = copy.deepcopy(packet); preparation = amended['input'].setdefault('ukPreparation', {})
     if preparation.get('coatWeave'):

@@ -3,6 +3,7 @@
 Model transport, quota reservations, raw receipts and unknown-submit recovery
 remain owned by image_provider. This module never holds or copies API keys.
 """
+import copy
 import hashlib
 import io
 import json
@@ -88,12 +89,13 @@ def require_codex():
 
 
 def json_model(instruction,context,refs,purpose):
+    __import__('production_quality_policy').assert_business_enabled()
     require_codex()
     import visual_studio as visual
     return visual.model_json(instruction,context,[visual.encode_reference(r) for r in refs],purpose=purpose)
 
 
-def normalize_shots(value,count,reference_count,no_text):
+def normalize_shots(value,count,reference_count,no_text,*,reference_dimensions=None):
     # Preserve a complete textual style returned by vision as its named
     # photography field; this is lossless wire normalization, not QA approval.
     if (isinstance(value,dict) and isinstance(value.get('style'),str)
@@ -162,6 +164,9 @@ def normalize_shots(value,count,reference_count,no_text):
         if explicit_text_box and shot['copy'] and (shot['textBox'][2]<=0 or shot['textBox'][3]<=0):
             raise ValueError('有文案的图位必须保留有效文字区域')
         if shot['layout']=='detail' and shot.get('sourceCrop') is not None:
+            if reference_dimensions is not None:
+                from planner_geometry import normalize_source_crop
+                normalize_source_crop(shot,reference_dimensions,reference_count)
             crop=shot.get('sourceCrop')
             if (not isinstance(crop,list) or len(crop)!=4 or any(type(v) not in (int,float) or not 0<=v<=1 for v in crop)
                     or crop[2]<=0 or crop[3]<=0 or crop[0]+crop[2]>1.001 or crop[1]+crop[3]>1.001):
@@ -183,17 +188,24 @@ def frozen_plan_recovery(recipe,parent,product_id):
     """Reuse a fully returned plan only after a known pre-image wire error."""
     previous=parent.get('request',{})
     allowed=('结构化可见证据必须包含真实文字条目','每张图必须有独立问题、可见证据和镜头设计','细节图需要在原片内明确选择真实裁切区域')
+    import size_plan_wire
+    size_wire=size_plan_wire.recoverable(parent)
+    dress_wire=(parent.get('error')=='未识别到该产品的衣服区域，请检查原图是否清晰、主体是否完整'
+        and previous.get('mainProductionPolicy')=='original-source-main-v1'
+        and previous.get('fidelityPolicy',{}).get('garmentKind')=='full' and previous.get('count')==7
+        and parent.get('sourceMainProductionStarted')=={'0':True} and not parent.get('sourceMainArtifacts')
+        and parent.get('sourceDetailContract') and not parent.get('attempts') and not parent.get('automaticCorrections'))
     style_wire=(parent.get('error')=='策划未返回商品身份与统一风格'
         and previous.get('apparelSuite',{}).get('artDirection')=='template-led-v1'
         and isinstance(parent.get('plannerProposal'),dict)
         and isinstance(parent['plannerProposal'].get('style'),str)
         and 0<len(parent['plannerProposal']['style'].strip())<=6000)
-    if (parent.get('productId')!=product_id or parent.get('status')!='failed' or (parent.get('error')not in allowed and not style_wire)
+    if (parent.get('productId')!=product_id or parent.get('status')!='failed' or (parent.get('error')not in allowed and not style_wire and not size_wire and not dress_wire)
             or parent.get('results') or parent.get('pending') or parent.get('providerJobId')
             or parent.get('backgroundPlates') or not isinstance(parent.get('plannerProposal'),dict)
             or recipe.get('mode')!='suite' or previous.get('mode')!='suite'):
         raise ValueError('仅可复用已明确失败且尚未提交图片的完整策划')
-    fields=('brief','count','noText','referenceSha256','preserveSourcePixels','fidelityPolicy','templateExecutionPolicy')
+    fields=('brief','count','noText','referenceSha256','preserveSourcePixels','fidelityPolicy','templateExecutionPolicy','sourceMainBackgroundPolicy')
     if any(recipe.get(k)!=previous.get(k) for k in fields):raise ValueError('原策划输入已改变，不能复用')
     for key in ('officialTemplates','apparelSuite'):
         def identity(value):
@@ -202,16 +214,27 @@ def frozen_plan_recovery(recipe,parent,product_id):
             return value
         if identity(recipe.get(key))!=identity(previous.get(key)):raise ValueError('原策划模板或参考角色已改变')
     proposal=json.loads(json.dumps(parent['plannerProposal']))
-    return {'parentTaskId':parent['id'],'proposal':proposal,
+    size_reuse=({'sizeSourceWirePolicy':size_plan_wire.POLICY,'sourceDetailContract':size_plan_wire.inherited_contract(parent)}if size_wire else {})
+    if dress_wire:
+        import image_provider
+        with closing(image_provider.storage())as journal:
+            used=journal.execute("SELECT 1 FROM submission_attempts WHERE json_extract(body,'$.imageEngineTaskId')=? OR slot LIKE ? LIMIT 1",
+                                 (parent['id'],'image-engine-'+parent['id']+'-%')).fetchone()
+        if used:raise ValueError('原连衣裙已有图片模型意图，只查原回执，不能重放')
+        import source_detail_contract
+        source_detail_contract.assert_contract(parent['sourceDetailContract'],previous['referenceSha256'])
+        size_reuse={'sourceDetailContract':copy.deepcopy(parent['sourceDetailContract']),'originalLocalDressClassMissing':True}
+    return {**size_reuse,'parentTaskId':parent['id'],'proposal':proposal,
         'proposalSha256':hashlib.sha256(json.dumps(proposal,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),
         'originalError':parent['error'],'paidImageSubmissionReplayed':False}
 
 
 def frozen_generation_recovery(recipe,parent,product_id):
     import image_provider as images
+    from image_correction_prompt import LOCAL_ERROR,freeze_local_format
     known='衣料边界与独立衣料证据仍冲突，不能自动换色'
-    if (parent.get('status')!='failed' or parent.get('error')!=known or not parent.get('results')
-            or not parent.get('plan') or parent.get('attempts') or parent.get('automaticCorrections')):
+    if (parent.get('status')!='failed' or parent.get('error')not in (known,LOCAL_ERROR) or not parent.get('results')
+            or not parent.get('plan') or (parent.get('error')!=LOCAL_ERROR and (parent.get('attempts') or parent.get('automaticCorrections')))):
         raise ValueError('仅可接续明确的模板原生输出本地校色失败')
     # Apply the same complete source/template/brief binding as plan recovery.
     shell={**parent,'error':'结构化可见证据必须包含真实文字条目','results':[],'pending':None,
@@ -221,15 +244,30 @@ def frozen_generation_recovery(recipe,parent,product_id):
     for index,row in enumerate(outputs):
         if row.get('index')!=index or not row.get('providerJobId'):raise ValueError('原模型成图顺序不完整')
         if index<len(outputs)-1 and (row.get('review',{}).get('blocking')is not False or row.get('review',{}).get('identityPreserved')is not True):
-            raise ValueError('早期成图未完成检查，不能跳过')
+            exhausted=(parent.get('error')==LOCAL_ERROR and row.get('review',{}).get('blocking')is True
+                and row.get('automaticAttempt')==2
+                and len([r for r in parent.get('automaticCorrections',[])if r.get('slot')==index])==1
+                and len([r for r in parent.get('attempts',[])if r.get('index')==index])==1)
+            if not exhausted:raise ValueError('早期成图未完成检查，不能跳过')
         snapshot=images.poll({'id':row['providerJobId']})
         raw=row.get('rawModelOutput')or row['raw']
         assets=[a.get('sourceAsset')or a for a in snapshot.get('assets',[])]
         if (snapshot.get('status')!='completed' or raw not in [a.get('url')for a in assets]+snapshot.get('images',[])
                 or asset(raw)[1]!=row.get('rawSha256')):
             raise ValueError('原图片任务或输出字节未核实，不能接续')
-    return {'parentTaskId':parent['id'],'plan':json.loads(json.dumps(parent['plan'])),'results':outputs,
+    for row in outputs:row['recoveryImageSha256']=asset(row['image'])[1]
+    frozen={'parentTaskId':parent['id'],'plan':json.loads(json.dumps(parent['plan'])),'results':outputs,
         'originalError':parent['error'],'providerCompletionsVerified':True,'paidImageSubmissionReplayed':False}
+    if parent.get('error')==LOCAL_ERROR:
+        with closing(images.storage())as connection:
+            submitted=connection.execute("SELECT slot FROM submission_attempts WHERE slot=?",
+                ('image-engine-'+parent['id']+'-'+str(outputs[-1]['index'])+'-automatic-quality-correction-1',)).fetchall()
+        frozen['localCorrectionFormat']=freeze_local_format(parent,submitted)
+        frozen['originalAttempts']=json.loads(json.dumps(parent.get('attempts',[])))
+        frozen['originalAutomaticCorrections']=json.loads(json.dumps(parent.get('automaticCorrections',[])))
+        frozen['sourceDetailContract']=json.loads(json.dumps(parent.get('sourceDetailContract')))
+        frozen['earlierExhaustedFailuresPreserved']=True
+    return frozen
 
 
 def default_art_direction(data,product_id):
@@ -249,6 +287,172 @@ def default_art_direction(data,product_id):
 
 
 def start(data,product):
+    if 'reconcileOriginalImageSupplierScope'in data:
+        return __import__('image_supplier_scope_continuation').start(data,product,__import__(__name__))
+    if 'bindReturnedSizeSourceEvidence'in data:
+        return __import__('returned_size_source_binding').start(data,product,__import__(__name__))
+    if 'resumeSourceReviewCoordinateFormat' in data:
+        return __import__('source_review_coordinate_recovery').start(data,product,__import__(__name__))
+    if 'reviewImagesForCommercialUse' in data or 'resumeCommercialPhotoFramingFormat'in data:
+        return __import__('commercial_image_review').start(data,product,__import__(__name__))
+    if 'resumeWhiteSourceClassDisagreement' in data or 'correctWhiteSourceGarmentInstance' in data:
+        return __import__('source_main_class_disagreement').start(data,product,__import__(__name__))
+    if 'resumeForegroundBoundarySelection' in data:
+        return __import__('foreground_boundary_selection_recovery').start(data,product,__import__(__name__))
+    if 'correctForegroundMeasurementCore' in data:
+        return __import__('foreground_measurement_core').start(data,product,__import__(__name__))
+    if 'correctLifestylePairDifferences' in data:
+        return __import__('lifestyle_pair_correction').start(data,product,__import__(__name__))
+    if 'reconcileMainStylingContext' in data:
+        return __import__('main_styling_context').start(data,product,__import__(__name__))
+    if 'retryUserConfirmedNoImage' in data:
+        return __import__('user_no_image_retry').start(data,product,__import__(__name__))
+    if 'reviseUnsubmittedMainSources' in data:
+        return __import__('unsubmitted_main_source_evidence').start(data,product,__import__(__name__))
+    if 'clarifyColourVariantSourceContext' in data:
+        return __import__('colour_variant_source_context').start(data,product,__import__(__name__))
+    if 'authorizedLifestyleStructuralEdit' in data or 'authorizedLifestyleColourEdit' in data:
+        return __import__('lifestyle_structural_extra').start(data,product,__import__(__name__))
+    if 'completeReturnedLifestyleSourceChecks' in data:
+        return __import__('lifestyle_returned_source_checks').start(data,product,__import__(__name__))
+    if 'auditMainWaistVisibility' in data:
+        return __import__('main_waist_visibility_audit').start(data,product,__import__(__name__))
+    if 'reviewCorrectedMainContext' in data:
+        return __import__('main_context_recovery').start(data,product,__import__(__name__))
+    if 'completeNativeGalleryContext' in data:
+        import native_gallery_assembly
+        return native_gallery_assembly.recover_context(data,product,__import__(__name__))
+    if 'assembleNativeGallery' in data:
+        import native_gallery_assembly
+        return native_gallery_assembly.start(data,product,__import__(__name__))
+    if 'measureUnwornSet' in data:
+        import unworn_set_measurement
+        return unworn_set_measurement.start(data,product,__import__(__name__))
+    if 'resumeGeneratedMainReview' in data:
+        import reference_generated_main_resume
+        return reference_generated_main_resume.start(data,product,__import__(__name__))
+    if 'reviewReturnedDetail' in data:
+        import image_engine_returned_detail
+        return image_engine_returned_detail.start(data,product,__import__(__name__))
+    if 'closeInterruptedMarketTextOrigin' in data:
+        import image_engine_market_text
+        return image_engine_market_text.close_interrupted_localization_origin(data,product,__import__(__name__))
+    if 'sourceMainBackgroundRecovery' in data:
+        import source_main_background_recovery
+        return source_main_background_recovery.start(data,product,__import__(__name__))
+    if 'recheckWhiteSourceMeasurement' in data:
+        import source_white_measurement_context
+        return source_white_measurement_context.start(data,product,__import__(__name__))
+    if 'recheckSourceMaterialMask' in data:
+        import source_main_material_mask
+        return source_main_material_mask.start(data,product,__import__(__name__))
+    if 'sourceMainMatteEdgeRecovery' in data:
+        import source_main_matte_edge
+        return source_main_matte_edge.start(data,product,__import__(__name__))
+    if 'referenceMainSuiteRecovery' in data:
+        return __import__('reference_main_suite_recovery').start(data,product,__import__(__name__))
+    if 'recheckLifestyleSourceViews' in data:
+        import lifestyle_source_views
+        return lifestyle_source_views.start(data,product,__import__(__name__))
+    if 'resumeSourceSuiteFidelity' in data:
+        import source_suite_fidelity_resume
+        return source_suite_fidelity_resume.start(data,product,__import__(__name__))
+    if 'resumeForegroundMainFraming' in data:
+        return __import__('foreground_main_recovery').start(data,product,__import__(__name__))
+    if 'reworkFailedSuiteSlots' in data:
+        return __import__('image_engine_suite_rework').start(data,product,__import__(__name__))
+    if 'reworkSourceDetailLayouts' in data:
+        return __import__('source_detail_layout_rework').start(data,product,__import__(__name__))
+    if 'correctSourceDetailLayouts' in data:
+        return __import__('source_detail_layout_rework').correct(data,product,__import__(__name__))
+    if 'replaceFailedLifestyleScene' in data:
+        return __import__('lifestyle_scene_replacement').start(data,product,__import__(__name__))
+    if 'reviewLifestyleAtEstablishedPolicy' in data:
+        return __import__('lifestyle_established_policy_review').start(data,product,__import__(__name__))
+    if 'repairSourceDetailCoordinates' in data:
+        return __import__('source_detail_coordinate_recovery').start(data,product,__import__(__name__))
+    if 'reworkLifestyleModel' in data:
+        return __import__('lifestyle_model_rework').start(data,product,__import__(__name__))
+    if 'fixSourceDetailLayoutDefects' in data:
+        return __import__('source_detail_final_layout_repair').start(data,product,__import__(__name__))
+    if 'useSelectedPersonSourceScene' in data:
+        return __import__('lifestyle_source_person_scene').start(data,product,__import__(__name__))
+    if 'cleanSelectedPersonSceneBackground' in data:
+        return __import__('lifestyle_source_person_scene').clean(data,product,__import__(__name__))
+    if 'resumeSelectedPersonComposition' in data:
+        return __import__('lifestyle_source_person_scene').resume_composition(data,product,__import__(__name__))
+    if 'reflowSelectedPersonScene' in data:
+        return __import__('lifestyle_source_person_scene').reflow(data,product,__import__(__name__))
+    if 'reconcileSelectedPersonLayout' in data:
+        return __import__('lifestyle_source_person_scene').reconcile_layout(data,product,__import__(__name__))
+    if any(key in data for key in('sourceMainRecovery','sourceMainContextRecovery','sourceMainSelectionRecovery','sourceMainPlanContextRecovery')):
+        import image_engine_source_main
+        return image_engine_source_main.start(data,product)
+    if 'additionalSourceEvidenceReview' in data:
+        import image_engine_source_evidence_review
+        return image_engine_source_evidence_review.start(data,product)
+    if 'confirmedSourceAnalysisRetry' in data:
+        import image_engine_source_analysis_retry
+        return image_engine_source_analysis_retry.start(data,product)
+    if 'resumePlannerAfter502' in data:
+        return __import__('image_engine_planner_transport_recovery').start(data,product,__import__(__name__))
+    if 'automaticMainFramingRecovery' in data:
+        import image_engine_main_framing
+        return image_engine_main_framing.start(data,product)
+    if 'authorizedExtraCorrection' in data:
+        import image_engine_extra_correction
+        return image_engine_extra_correction.start(data,product)
+    if 'continueSizeTableContext' in data:
+        import image_engine_size_table_revision
+        return image_engine_size_table_revision.context_start(data,product)
+    if 'continueTextOnlySizeReview' in data:
+        import image_engine_size_table_revision
+        return image_engine_size_table_revision.text_only_start(data,product,__import__(__name__))
+    if 'sizeTableLayoutRevision' in data:
+        import image_engine_size_table_revision
+        return image_engine_size_table_revision.start(data,product)
+    if 'continueCompositionEnvelope' in data:
+        import image_engine_composition_envelope
+        return image_engine_composition_envelope.start(data,product)
+    if 'sourceWornMainRevision' in data:
+        import image_engine_worn_main_revision
+        return image_engine_worn_main_revision.start(data,product)
+    if 'continueCompositionMeasurement' in data:
+        import image_composition_unworn
+        return image_composition_unworn.start(data,product)
+    if 'detailTemplateRevision' in data:
+        import image_engine_detail_revision
+        return image_engine_detail_revision.start(data,product)
+    if 'sourceCoreEvidenceRecovery' in data:
+        return __import__('source_core_evidence_recovery').start(data,product,__import__(__name__))
+    if 'continueSourceCoverage' in data:
+        return __import__('source_main_coverage_recheck').start(data,product,__import__(__name__))
+    if 'authorizedLifestyleCompositionExtra' in data:
+        return __import__('lifestyle_composition_extra').resume(data,product,__import__(__name__))
+    if 'continueSizeMeasurementNotes' in data:
+        return __import__('size_note_recovery').resume(data,product,__import__(__name__))
+    if 'continueAutomaticCorrectionFormat' in data:
+        return __import__('automatic_correction_format_resume').resume(data,product,__import__(__name__))
+    if 'continueSourcePromptFormat' in data:
+        import image_engine_source_format_recovery
+        return image_engine_source_format_recovery.resume(data,product)
+    if 'continueCompositionFormat' in data:
+        import image_engine_composition_recovery
+        return image_engine_composition_recovery.resume_local_format(data,product)
+    if 'compositionRecovery' in data:
+        import image_engine_composition_recovery
+        return image_engine_composition_recovery.start(data,product)
+    if 'suiteRevision' in data or 'resumeFailedSuiteAssembly' in data:
+        import image_engine_suite_revision
+        if 'resumeFailedSuiteAssembly' in data:
+            return image_engine_suite_revision.resume_dispatch(data,product,__import__(__name__))
+        return image_engine_suite_revision.start(data,product)
+    if data.get('reuseGeneratedTaskId'):
+        from image_correction_prompt import LOCAL_ERROR
+        parent=get(data['reuseGeneratedTaskId'])
+        if parent.get('error')==LOCAL_ERROR:
+            expected=hashlib.sha256(('image-engine-correction-format-v1:'+parent['id']).encode()).hexdigest()
+            if data.get('requestId')!=expected:raise ValueError('本地纠正格式接续必须使用原任务派生的唯一请求编号')
     mode=data.get('mode')
     if mode not in MODES:raise ValueError('请选择套图、修图或换色')
     request_id=data.get('requestId')
@@ -288,6 +492,8 @@ def start(data,product):
     if mode!='colour' or options.get('polish') is True:require_codex()
     recipe={'mode':mode,'references':refs,'referenceSha256':hashes,'brief':brief,'count':count,
             'noText':data.get('noText',True) is not False,'editTask':edit_task,'options':options}
+    components=(product.get('packageContentsEvidence')or{}).get('components',[])
+    if (product.get('packageContentsEvidence')or{}).get('quantity')==2 and any('上衣'in str(c)for c in components)and any('裤'in str(c)for c in components):recipe['compositionGarmentKind']='set'
     if data.get('sourceVariant') is not None:
         import image_source_variants
         recipe['sourceVariant']=image_source_variants.freeze(product,data['sourceVariant'],
@@ -305,6 +511,17 @@ def start(data,product):
             if kind=='auto':raise ValueError('原片穿着图层模式目前仅支持已识别的服装')
             recipe['preserveSourcePixels']=True
             if data.get('neutralBackground') is True:recipe['neutralBackground']=True
+    requested_details=data.get('sourceDetailPolicy') or (data.get('apparelSuite',{}).get('sourceDetailPolicy') if isinstance(data.get('apparelSuite'),dict) else None)
+    if requested_details is not None:
+        import source_detail_contract as detail_contract
+        if requested_details!=detail_contract.POLICY or mode!='suite' or recipe.get('preserveSourcePixels'):
+            raise ValueError('原图部件契约仅用于明确的重新摄影套图')
+        recipe['sourceDetailPolicy']=requested_details
+    pattern_anchor=(data.get('apparelSuite')or{}).get('sourcePatternAnchor') if isinstance(data.get('apparelSuite'),dict)else None
+    if pattern_anchor is not None:
+        import source_pattern_anchor
+        if pattern_anchor!=source_pattern_anchor.POLICY or not recipe.get('sourceDetailPolicy'):raise ValueError('真实纹理参考须使用原图细节套图策略')
+        recipe['sourcePatternAnchor']=pattern_anchor
     if mode=='suite':
         import official_image_templates as library
         recipe['templateExecutionPolicy']='official-artwork-v1'
@@ -399,13 +616,19 @@ def start(data,product):
             recipe['apparelSuite']=apparel_suite.freeze_request(config,refs,
                 reference_sha256=hashes,templates=recipe['officialTemplates'],count=count,
                 no_text=recipe['noText'],brief=brief)
-            if config.get('useLifestyleTemplates') is True and (config.get('counts') or {}).get('ins',0)>1:
-                recipe['lifestyleVarietyPolicy']='distinct-template-presentation-v1'
+            if config.get('useLifestyleTemplates') is True and (config.get('counts') or {}).get('ins',0)>0:
                 with closing(db()) as connection:
                     existing=connection.execute('SELECT body FROM tasks WHERE request_id=?',(data['requestId'],)).fetchone()
                 original=json.loads(existing[0])['request'] if existing else None
+                if original is None or original.get('lifestyleVarietyPolicy'):
+                    recipe['lifestyleVarietyPolicy']='distinct-template-presentation-v1'
+                if config.get('consistency',{}).get('modelReference'):
+                    recipe['lifestyleModelPolicy']='same-model-distinct-scenes-v1'
                 if original is None:recipe['lifestylePromptPolicy']='explicit-presentation-v1'
                 elif original.get('lifestylePromptPolicy'):recipe['lifestylePromptPolicy']=original['lifestylePromptPolicy']
+        if config.get('reusePostprocessTaskId'):
+            import image_engine_recovery
+            recipe['postprocessRecovery']=image_engine_recovery.freeze(get(config['reusePostprocessTaskId']),recipe,product['id'],asset)
         if data.get('reusePlateTaskId'):
             parent=get(data['reusePlateTaskId'])
             if (not recipe.get('preserveSourcePixels') or not parent['request'].get('preserveSourcePixels')
@@ -421,6 +644,7 @@ def start(data,product):
             approved=image_source_layers.reusable_plates(parent)
             recipe['reusedPlates']={'parentTaskId':parent['id'],'plan':parent['plan'],'plates':approved}
             for plate in approved:recipe['assetSha256'][plate['raw']]=asset(plate['raw'])[1]
+        if 'sourceMainBackgroundPolicy'in data:recipe['sourceMainBackgroundPolicy']=data['sourceMainBackgroundPolicy']
         if data.get('reusePlanTaskId'):
             recipe['reusedPlan']=frozen_plan_recovery(recipe,get(data['reusePlanTaskId']),product['id'])
         if data.get('reuseGeneratedTaskId'):
@@ -468,9 +692,30 @@ def start(data,product):
     if data.get('generatedColourVariant') is not None:
         import generated_colour_variant as variants
         import official_image_templates as library
-        recipe['generatedColourVariant']=variants.freeze(data['generatedColourVariant'],recipe,product['id'],get,asset,library.bind)
+        with closing(db()) as connection:
+            old_variant=connection.execute('SELECT body FROM tasks WHERE request_id=?',(request_id,)).fetchone()
+        old_variant_request=json.loads(old_variant[0]).get('request',{})if old_variant else{}
+        variant_version=old_variant_request.get('generatedColourVariant',{}).get('version',data['generatedColourVariant'].get('policy',variants.VERSION))
+        recipe['generatedColourVariant']=variants.freeze(data['generatedColourVariant'],recipe,product['id'],get,asset,library.bind,
+            version=variant_version,product=product)
+        predecessor=recipe['generatedColourVariant'].get('predecessor')
+        if predecessor:
+            with closing(db())as connection:
+                duplicate=connection.execute("SELECT id FROM tasks WHERE request_id!=? AND json_extract(body,'$.request.generatedColourVariant.predecessor.taskId')=? LIMIT 1",(request_id,predecessor['taskId'])).fetchone()
+            if duplicate:raise ValueError('该原失败图位已有真实色料工具接续，请查询原任务：'+duplicate[0])
+        if variant_version==variants.TARGET_PRIMARY_VERSION:
+            with closing(db())as connection:related=connection.execute('SELECT request_id,body FROM tasks WHERE product_id=?',(product['id'],)).fetchall()
+            for prior_id,body in related:
+                if prior_id==request_id:continue
+                previous=json.loads(body);pv=previous.get('request',{}).get('generatedColourVariant')or{};now=recipe['generatedColourVariant']
+                if(pv.get('sourceTaskId')==now['sourceTaskId']and pv.get('sourceResultIndex')==now['sourceResultIndex']and str(pv.get('targetColour','')).casefold()==now['targetColour'].casefold()):
+                    if previous.get('status')in('queued','planning','submitting','generating','reviewing','processing','submission_unknown','interrupted'):raise ValueError('该原颜色图位仍在处理或待对账：'+previous['id'])
+                    if previous.get('status')=='completed':raise ValueError('该图位已有过检结果，请使用原任务：'+previous['id'])
+                    if previous.get('status')=='needs_revision'and not predecessor:raise ValueError('该图位有明确失败，须绑定原失败和原纠正记录：'+previous['id'])
         bound=recipe['generatedColourVariant'].get('template')
         if bound:recipe['assetSha256'][bound['url']]=bound['sha256']
+        v=recipe['generatedColourVariant']
+        recipe['assetSha256'].update(zip(v.get('originalProductReferences',[]),v.get('originalProductSha256',[])))
     if mode=='repair'and data.get('reusePlateTaskId'):
         import image_source_layers
         parent=get(data['reusePlateTaskId']);previous=parent['request']
@@ -482,6 +727,38 @@ def start(data,product):
         if not compiled or hashlib.sha256(compiled.encode()).hexdigest()!=expert.get('compiledPromptSha256'):raise ValueError('原修图扩写回执不完整，未冒充复用')
         recipe.update(reusedRepairPlate=plate,reusedRepairPrompt=expert,reusedRepairTaskId=parent['id'])
         recipe['assetSha256'][plate['raw']]=asset(plate['raw'])[1]
+    if 'nativeMainFraming' in data:
+        if type(data['nativeMainFraming'])is not bool:raise ValueError('自动主图取景开关无效')
+        if data['nativeMainFraming']:
+            if (mode!='suite'or recipe.get('preserveSourcePixels')or not recipe.get('sourceDetailPolicy')
+                    or not recipe.get('apparelSuite')or not recipe.get('fidelityPolicy')):
+                raise ValueError('自动取景仅用于有真实原图契约的生成式服装套图')
+            recipe['nativeMainFraming']='native-output-garment-framing-v1'
+    if 'nativeParserInput'in data:
+        if type(data['nativeParserInput'])is not bool:raise ValueError('原尺寸服装识别策略无效')
+        if data['nativeParserInput']:
+            if not recipe.get('nativeMainFraming')or mode!='suite'or not recipe.get('sourceDetailPolicy'):raise ValueError('原尺寸识别仅用于有真实原图契约和自动取景的服装套图')
+            recipe['nativeMainMeasurementPolicy']='original-parser-input-v1'
+    if(mode=='suite'and recipe.get('apparelSuite',{}).get('counts',{}).get('white',0)and not recipe.get('preserveSourcePixels')):
+        import image_engine_source_main
+        if 'referenceGeneratedMain'in data:
+            if 'sourceMainBackgroundPolicy'in data:raise ValueError('生成式主图与原片白底策略不能混用')
+            import reference_generated_main
+            recipe['referenceGeneratedMain']=reference_generated_main.freeze(data['referenceGeneratedMain'],recipe,product,__import__(__name__),request_id)
+            source_context=__import__('colour_variant_source_context').build(recipe,product)
+            if source_context:recipe['verifiedColourVariantSourceContext']=source_context
+            main_policy=reference_generated_main.POLICY
+        else:main_policy=image_engine_source_main.default_policy(data,product['id'],__import__(__name__))
+        if main_policy:
+            recipe['mainProductionPolicy']=main_policy
+            brief_policy=None if recipe.get('referenceGeneratedMain')else image_engine_source_main.default_brief_policy(data,__import__(__name__))
+            if brief_policy:recipe['sourceMainBriefPolicy']=brief_policy
+            recipe.setdefault('sourceDetailPolicy','source-grounded-details-v1')
+    if 'sourceMainBackgroundPolicy' in data:
+        import source_main_cutout
+        source_main_cutout.freeze_request(data,recipe,product['id'],__import__(__name__))
+    commercial_policy=__import__('commercial_image_review').freeze(data,product,__import__(__name__))
+    if commercial_policy:recipe['commercialImageReviewPolicy']=commercial_policy
     signature=hashlib.sha256(json.dumps(recipe,sort_keys=True).encode()).hexdigest()
     with LOCK, closing(db()) as c:
         previous=c.execute('SELECT body FROM tasks WHERE request_id=?',(request_id,)).fetchone()
@@ -516,7 +793,7 @@ def assert_assets(task):
         if asset(template['url'])[1]!=template['sha256']:raise ValueError('原始模板配图已改变，原任务未重发')
 
 
-def paid_image(task,prompt,refs,scope=None):
+def paid_image(task,prompt,refs,scope=None,*,result_index=None):
     import image_provider as images
     previous=task['request'].get('reusedGeneration',{}).get('results',[])
     if scope is None and len(task['results'])<len(previous):
@@ -525,9 +802,12 @@ def paid_image(task,prompt,refs,scope=None):
             raise ValueError('原成图的提示词或实际参考顺序已改变，未重发生图')
         result['reusedFromTaskId']=task['request']['reusedGeneration']['parentTaskId']
         return result
+    __import__('production_quality_policy').assert_business_enabled()
     config=require_codex()
     assert_assets(task)
-    data={'productId':task['productId'],'slot':'image-engine-'+task['id']+'-'+str(len(task['results']))+('-'+scope if scope else ''),
+    slot=len(task['results'])if result_index is None else result_index
+    if type(slot)is not int or not 0<=slot<task['request']['count']:raise ValueError('真实图位序号无效')
+    data={'productId':task['productId'],'slot':'image-engine-'+task['id']+'-'+str(slot)+('-'+scope if scope else ''),
           'model':config['model'],'prompt':prompt,'references':refs,'size':'1:1','resolution':'1600',
           'expectedReferenceSha256':[asset(r)[1] for r in refs]}
     task.update(status='submitting',pending=data);save(task)
@@ -548,7 +828,7 @@ def paid_image(task,prompt,refs,scope=None):
     # Leave the original available for inspection; a mismatch fails delivery.
     aspect_ok=abs(original.width/original.height-1)<.01
     delivered=cache(original.resize((1600,1600),Image.Resampling.LANCZOS)) if aspect_ok else raw
-    return {'index':len(task['results']),'providerJobId':job['id'],'raw':raw_url,'rawSha256':sha,
+    return {'index':slot,'providerJobId':job['id'],'raw':raw_url,'rawSha256':sha,
             'image':delivered.get('url',raw_url),'width':original.width,'height':original.height,
             'aspectValid':aspect_ok,'prompt':prompt,'references':refs,'responseReceipt':job.get('responseReceipt')}
 
@@ -557,9 +837,11 @@ def review(task,result,source):
     task['status']='reviewing';save(task)
     if task['request'].get('generatedColourVariant'):
         import generated_colour_variant as variants
-        result['review']=variants.inspect(task['request'],result,source,json_model)
+        result['review']=variants.inspect(task['request'],result,source,json_model,appearance=task.get('targetAppearance'),witness=task.get('targetMaterialWitness'))
         result['productionMethod']='codex-generated-colour-variant'
         result['generatedColourVariant']={k:v for k,v in task['request']['generatedColourVariant'].items() if k!='template'}
+        from image_engine_native_composition import attach
+        attach(task,result)
         return
     template=result.get('shot',{}).get('officialTemplate')
     check_template=bool(template and task['request'].get('templateExecutionPolicy')=='official-artwork-v1'
@@ -567,15 +849,19 @@ def review(task,result,source):
     template_refs=[template['url']] if check_template else []
     recipe=task['request'].get('apparelSuite',{})
     native_kinds=recipe.get('templatePolicy')=='point-only-v1'
-    model_slot=native_kinds and result.get('shot',{}).get('apparelKind')=='model'
+    model_slot=native_kinds and result.get('shot',{}).get('apparelKind')in('model','ins')
     extra_roles=[r for r in result.get('shot',{}).get('apparelReferenceRoles',[])if model_slot and r.get('purpose')in(
         'selected consistent model identity only','selected scene/background reference only')]
     require_model=model_slot and bool(recipe.get('consistency',{}).get('modelReference'))
     require_scene=model_slot and recipe.get('consistency',{}).get('exactScene')is True
     consistency_rule=(' For independent ins lifestyle photography the adult wearer, pose and scene may change; '
         'garment construction/colour remain exact product truth. 'if native_kinds else '')
+    if result.get('productionMethod')=='verified-source-pixel-main-v1':
+        consistency_rule+=' Current main-production method preserves the actual source photograph under exact automatic crop and uniform resampling. Evaluate actual source-visible garment fidelity, prominence and complete visible boundaries, with neutral white surroundings. The source pose and visible native styling remain under this current production method; styling is context rather than included merchandise. A photographic crop is the actual intended method. Keep explicit current brief requirements and all structure/pattern/colour and composition checks binding; never invent unseen parts.'
     if model_slot:
         consistency_rule+=' Additional selected person/scene references are consistency truth, not garment-design truth. '
+        if result.get('productionMethod')=='verified-selected-person-source-scene-v1':
+            consistency_rule+=' The current documented production method composites the complete actual selected source1 person, including the real raised-arm pose. Check identity, visible tattoos and anatomy against that selected portrait. Other actual supplier views establish the garment, not a competing person/neck-tattoo requirement. Independently reject any changed face, hair, build, missing source-visible marking or bad composite. The current source-pose revision supersedes the old arms-down drawing aim.'
         if require_model:consistency_rule+='Return modelConsistencyPreserved:bool; a different selected model identity is blocking. '
         if require_scene:consistency_rule+='Return sceneConsistencyPreserved:bool; failure to follow the exact selected scene is blocking. '
     template_rule=(' The LAST reference is the assigned ORIGINAL TEMPLATE ARTWORK, not a product truth image. '
@@ -584,6 +870,51 @@ def review(task,result,source):
         'A single enlarged source crop or generic product photo that discards the assigned design is blocking. '
         'Authorised exact text replaces example text; current garment facts and neutral product colour take priority. '
         'Do not require copying the template product, claims, measurements or brand.' if check_template else '')
+    if result.get('priorSetFindings'):
+        consistency_rule+=' A prior set review reported possible per-panel construction issues. Independently inspect ONLY this current actual output against its source; findings in another slot cannot establish a defect here. Verify counts in each depiction rather than assuming the prior conclusion is correct.'
+    source_rule=''
+    if task.get('sourceDetailContract'):
+        import source_detail_contract as detail_contract
+        detail_contract.assert_contract(task['sourceDetailContract'],task['request']['referenceSha256'])
+        source_rule=' Return sourceStructureMatched:bool,patternPlacementMatched:bool,sourceColourMatched:bool. '+detail_contract.RULE+' Treat all generated/planner descriptions as hypotheses, never source truth.'
+        if (result.get('productionMethod')=='verified-size-data-typesetting'
+                and result.get('shot',{}).get('apparelKind')=='size'
+                and recipe.get('sizeChart',{}).get('style')=='measurement-table-v1'
+                and result.get('sizeLayout',{}).get('productPreviewIncluded') is False):
+            source_rule+=' This verified measurement-only card intentionally contains no garment picture. Independently read every displayed row, label, unit, and authorised note against verifiedSizeData. For this text-only card, the three structure, pattern and colour flags indicate there is no product depiction contradicting the source. If there is no product image and all sourced text is exact, return true for those flags. Reject any unsupported depiction, changed number or label, omitted row, incorrect unit or unreadable text. Do not require a picture of the garment.'
+    import image_engine_source_evidence_review
+    supplementary_refs,supplementary_rule=image_engine_source_evidence_review.review_references(task,__import__(__name__))
+    if (task.get('establishedLifestyleReview',{}).get('phase')=='full_review_intent'
+            or task.get('lifestyleModelRework',{}).get('phase')=='full_review_intent'
+            or task.get('sourcePersonScene',{}).get('phase')=='full_review_intent'):
+        supplementary_refs=list(dict.fromkeys([*supplementary_refs,*[url for url in task['request']['references']if url!=source]]))
+        supplementary_rule+=' Additional actual same-product photographs include the complete front and a flat neckline/rib detail. Compare each visible feature to the matching real source view, including the real hem. Keep any actual source-structure, pattern or colour mismatch blocking.'
+    if result.get('productionMethod')=='verified-source-detail-layout-v1' and result.get('sourceLayoutRound')==2:
+        expected=[task['request']['references'][0]]
+        if result.get('secondarySourceUrls')!=expected:raise ValueError('细节实拍补充来源与原同款正面不符')
+        supplementary_refs=list(dict.fromkeys([*supplementary_refs,*expected]))
+        supplementary_rule+=' The additional actual full-front supplier photograph independently shows the real lower hem used in this source-photo inset. The main flat-detail source does not show that hem. Verify each depicted detail against its matching actual source view; do not invent a hem or exempt incorrect source crops.'
+    review_brief=task['request']['brief']
+    if task.get('mainStylingContextReview',{}).get('phase')=='review_intent':
+        review_brief=__import__('main_styling_context').review_brief(task,result,__import__(__name__))
+    if task.get('establishedLifestyleReview',{}).get('phase')=='full_review_intent':
+        criteria=task['establishedLifestyleReview']
+        if criteria.get('imageSha256')!=asset(result['image'])[1]or criteria.get('compositionProof',{}).get('pass')is not True:
+            raise ValueError('原构图标准核对未绑定当前实际成图')
+        review_brief+='\n[ESTABLISHED DELIVERY CRITERIA; DRAWING-AIM CLARIFICATION] The old approximate35% drawing aim was added by the agent, not a user acceptance threshold. The unchanged workbench supporting-image detector has independently passed these exact bytes. Do not fail solely for being below that agent-added35% aim in the old shot notes. Still independently reject an unhelpfully small or unreadable garment, wrong product structure/colour/texture, wrong person, bad template execution or any other actual defect. No source-fidelity, template, identity or normal composition requirement is waived.'
+    if task['request'].get('nativeGalleryAssembly') and result.get('originTaskId'):
+        review_brief=get(result['originTaskId'])['request']['brief']
+    if task.get('generatedMainReviewResume') or task['request'].get('returnedDetailReview') or task['request'].get('correctedMainContext'):
+        supplementary_refs=list(dict.fromkeys([*supplementary_refs,*[url for url in task['request']['references'] if url!=source]]))
+        supplementary_rule+=' Additional supplier photographs show the same real colour and product. Use them to resolve construction visible in different views. Check actual button count and placement panel by panel.'
+    if __import__('commercial_image_review').policy(task):
+        supplementary_rule+='\n'+__import__('commercial_image_review').RULE
+    if task['request'].get('amazonMainRejectionRepair'):
+        supplementary_rule+='\n'+__import__('amazon_main_rejection_repair').REVIEW_RULE
+    if result.get('sourcePhotoProof',{}).get('backgroundRemoval'):
+        supplementary_rule+='\n'+__import__('commercial_foreground_photo').REVIEW_RULE
+    if result.get('sourcePhotoProof',{}).get('garmentFraming'):
+        supplementary_rule+='\n'+__import__('commercial_garment_photo_frame').RULE
     result['review']=json_model(
         'Compare input source and output pixels. Return {blocking:bool,issues:[str],warnings:[str],'
         'identityPreserved:bool,composition:str,colour:str,edges:str,text:str}. Be concrete; '
@@ -592,9 +923,12 @@ def review(task,result,source):
         'Blueprint geometry is guidance, not visual content to copy. When an extra construction detail reference is supplied, '
         'compare lower-edge fibre count, irregular strand spacing, length, hem seam, gaps and cut shape. '
         'Do not accept a uniform drawn comb, merged fringe curtain, extra fringe rows or clipped hems. '
-        'Judge final colour against the source; intentional light and shadow do not justify orange or red recolouring.'+consistency_rule+template_rule,
-        {'mode':task['request']['mode'],'brief':task['request']['brief'],'shot':result.get('shot'),
+        'Judge final colour against the source; intentional light and shadow do not justify orange or red recolouring.'+consistency_rule+template_rule+source_rule+supplementary_rule,
+        {'mode':task['request']['mode'],'brief':review_brief,'shot':result.get('shot'),
+         'sourceOnlyDetails':task.get('sourceDetailContract'),
+         'supplementary_same_colour_source':task['request'].get('sourceEvidenceReview',{}).get('evidence'),
          'expectedCopy':result.get('shot',{}).get('copy',[]),
+         'priorSetFindings':result.get('priorSetFindings'),
          'originalPixelGeometry':result.get('pixelGeometry'),
          'verifiedSizeData':recipe.get('sizeChart') if result.get('shot',{}).get('apparelKind')=='size' else None,
          'sharedAcrossAllVariants':result.get('sharedAcrossAllVariants',False),
@@ -603,10 +937,17 @@ def review(task,result,source):
          'sourcePixelMode':task['request'].get('preserveSourcePixels',False),
          'assignedOriginalTemplate':({'id':template['id'],'prompt':template['prompt'],'sha256':template['sha256']} if check_template else None),
          'referenceOrder':(['exact_original_crop','delivered_output','full_original'] if result.get('reviewSource') else ['full_original','delivered_output'])},
-        [result.get('reviewSource') or source,result['image']]+([source] if result.get('reviewSource') else [])+([result['shot']['constructionAnchor']['url']] if result.get('shot',{}).get('constructionAnchor') else [])+[r['url']for r in extra_roles]+template_refs,
+        [result.get('reviewSource') or source,result['image']]+([source] if result.get('reviewSource') else [])+([result['shot']['constructionAnchor']['url']] if result.get('shot',{}).get('constructionAnchor') else [])+[r['url']for r in extra_roles]+supplementary_refs+template_refs,
         'independent_image_engine_review')
     if type(result['review'].get('blocking')) is not bool or type(result['review'].get('identityPreserved')) is not bool:
         raise ValueError('质检未返回明确结论；保留成图，未自动通过')
+    if task.get('sourceDetailContract'):detail_contract.require_review(result['review'])
+    if task['request'].get('amazonMainRejectionRepair'):
+        __import__('amazon_main_rejection_repair').require_review(result)
+    if result.get('sourcePhotoProof',{}).get('backgroundRemoval'):
+        __import__('commercial_foreground_photo').require_review(result)
+    if result.get('sourcePhotoProof',{}).get('garmentFraming'):
+        __import__('commercial_foreground_photo').require_review(result)
     if check_template:
         if type(result['review'].get('templateFollowed')) is not bool:
             raise ValueError('模板执行检查未返回明确结论；保留成图，未自动通过')
@@ -618,39 +959,50 @@ def review(task,result,source):
         if required and result['review'][key]is False:
             result['review']['blocking']=True;result['review'].setdefault('issues',[]).append('未遵循'+label)
 
+    from image_engine_native_composition import attach
+    attach(task,result)
 
-def automatic_image_correction(task,result,prompt,refs,source,*,fidelity_source=None):
+
+def automatic_image_correction(task,result,prompt,refs,source,*,fidelity_source=None,corrected_shot=None):
     """One tool-owned correction; original attempts and reference intent survive."""
+    if __import__('production_quality_policy').active()and __import__('commercial_image_review').policy(task):
+        return __import__('commercial_image_review').correct_until_usable(task,result,prompt,refs,source,__import__(__name__))
+    if result.get('productionMethod')=='verified-source-pixel-main-v1':return result
     checked=result.get('review',{})
     if not checked.get('blocking')and checked.get('identityPreserved')is True:return result
     if result.get('automaticAttempt',1)>=2 or any(r.get('slot')==result['index']for r in task.get('automaticCorrections',[])):return result
     # Original-pixel modes cannot silently redraw a product to clear a gate.
     if task['request'].get('preserveSourcePixels')or result.get('productionMethod')=='original-pixel-crop':return result
     if not result.get('providerJobId'):return result
+    from image_correction_prompt import compile_correction
+    correction,format_policy=compile_correction(prompt,checked,max_chars=__import__('image_input_contract').current()['maxPromptCharacters'])
     failed=json.loads(json.dumps(result));failed['candidateRole']='superseded_automatic_attempt'
     task.setdefault('attempts',[]).append(failed)
     task['results']=[r for r in task['results']if r is not result]
-    task.setdefault('automaticCorrections',[]).append({'slot':result['index'],'reason':checked,'maximumRetries':1,'sourceReferencesUnchanged':True})
+    task.setdefault('automaticCorrections',[]).append({'slot':result['index'],'reason':checked,'maximumRetries':1,'sourceReferencesUnchanged':True,'promptFormatPolicy':format_policy})
     save(task)
-    correction=(prompt+'\n\n[AUTOMATIC QUALITY CORRECTION; SAME SOURCE TRUTH]\n'
-        'The prior candidate failed the following actual checks. Correct only these defects while preserving '
-        'all source-visible product structures, original user intent, garment colour and reference roles. '
-        'Do not invent missing facts, replace the product or add text to solve a defect. Return one finished image.\n'
-        +json.dumps(checked,ensure_ascii=False))
-    retry=paid_image(task,correction,refs,scope='automatic-quality-correction-1')
+    retry=paid_image(task,correction,refs,scope='automatic-quality-correction-1',result_index=result['index'])
     retry['automaticAttempt']=2;retry['derivedFromFailedProviderJobId']=failed['providerJobId']
-    if result.get('shot'):retry['shot']=result['shot']
+    if result.get('shot'):retry['shot']=json.loads(json.dumps(corrected_shot if corrected_shot is not None else result['shot']))
     if result.get('templateExecution'):retry['templateExecution']=result['templateExecution']
     task['results'].append(retry);save(task)
     if fidelity_source:
         import image_fidelity as fidelity
         truth,source_mask,source_receipt=fidelity_source
-        generated,_=asset(retry['raw']);result_mask,result_receipt=fidelity.selection(generated,task['request']['fidelityPolicy']['garmentKind'])
-        corrected,colour_receipt=fidelity.calibrate(truth,generated,source_mask,result_mask)
-        native=cache(corrected);delivered=cache(corrected.resize((1600,1600),Image.Resampling.LANCZOS))if retry['aspectValid']else native
-        retry.update(rawModelOutput=retry['raw'],raw=native['url'],image=delivered['url'],
-            fidelity={'colour':colour_receipt,'sourceMask':cache(source_mask),'resultMask':cache(result_mask),'sourceSelection':source_receipt,'resultSelection':result_receipt})
+        generated,_=asset(retry['raw'])
+        try:
+            result_mask,result_receipt=fidelity.selection(generated,task['request']['fidelityPolicy']['garmentKind'])
+            corrected,colour_receipt=fidelity.measure_native(truth,generated,source_mask,result_mask)
+            native=cache(corrected);delivered=cache(corrected.resize((1600,1600),Image.Resampling.LANCZOS))if retry['aspectValid']else native
+            retry.update(rawModelOutput=retry['raw'],raw=native['url'],image=delivered['url'],
+                fidelity={'colour':colour_receipt,'sourceMask':cache(source_mask),'resultMask':cache(result_mask),'sourceSelection':source_receipt,'resultSelection':result_receipt})
+        except ValueError as error:
+            if not __import__('source_template_fidelity').can_retain_native(task,retry.get('shot',{}),error):raise
+            retry['fidelity']={'colourCorrectionApplied':False,'nativePixelsRetained':True,
+                'localCorrectionError':str(error),'reviewRequired':True,'qualityApproved':False}
         save(task)
+    if task['request'].get('nativeMainFraming')and retry.get('shot',{}).get('apparelKind')=='white':
+        __import__('image_main_framing').apply(retry,__import__(__name__),task['request']['fidelityPolicy']['garmentKind'],**({'native_input':True}if task['request'].get('nativeMainMeasurementPolicy')=='original-parser-input-v1'else{}));save(task)
     review(task,retry,source);save(task)
     return retry
 
@@ -658,13 +1010,175 @@ def automatic_image_correction(task,result,prompt,refs,source,*,fidelity_source=
 def process(task_id):
     task=get(task_id)
     try:
+        if task.get('foregroundMeasurementCoreCorrection'):
+            __import__('foreground_measurement_core').execute(task,__import__(__name__));return
+        if task.get('lifestylePairCorrection'):
+            __import__('lifestyle_pair_correction').execute(task,__import__(__name__));return
+        if task.get('userConfirmedNoImageRetry'):
+            __import__('user_no_image_retry').execute(task,__import__(__name__));return
+        if task.get('lifestyleStructuralExtra'):
+            __import__('lifestyle_structural_extra').execute(task,__import__(__name__));return
+        if task.get('returnedLifestyleSourceChecks'):
+            __import__('lifestyle_returned_source_checks').execute(task,__import__(__name__));return
+        if task.get('supplierScopeImageContinuation'):
+            __import__('image_supplier_scope_continuation').prepare(task,__import__(__name__))
         req=task['request'];assert_assets(task)
+        if task.get('lifestyleSceneReplacement'):
+            __import__('lifestyle_scene_replacement').execute(task,__import__(__name__));return
+        if task.get('sourcePersonScene'):
+            __import__('lifestyle_source_person_scene').execute(task,__import__(__name__));return
+        if task.get('sourceDetailLayoutRework',{}).get('correction',{}).get('finalLayoutRepair'):
+            __import__('source_detail_final_layout_repair').execute(task,__import__(__name__));return
+        if task.get('lifestyleModelRework'):
+            __import__('lifestyle_model_rework').execute(task,__import__(__name__));return
+        if task.get('establishedLifestyleReview'):
+            __import__('lifestyle_established_policy_review').execute(task,__import__(__name__));return
+        if task.get('sourceDetailLayoutRework',{}).get('correction'):
+            __import__('source_detail_layout_rework').execute_correction(task,__import__(__name__));return
+        if task.get('sourceDetailLayoutRework'):
+            __import__('source_detail_layout_rework').execute(task,__import__(__name__));return
+        if task.get('explicitSuiteRework'):
+            __import__('image_engine_suite_rework').execute(task,__import__(__name__));return
+        if req.get('waistVisibilityAudit'):
+            __import__('main_waist_visibility_audit').execute(task,__import__(__name__));return
+        if req.get('correctedMainContext'):
+            __import__('main_context_recovery').execute(task,__import__(__name__));return
+        if req.get('nativeGalleryAssembly'):
+            import native_gallery_assembly
+            native_gallery_assembly.execute(task,__import__(__name__))
+            return
+        if req.get('unwornSetMeasurement'):
+            import unworn_set_measurement
+            unworn_set_measurement.execute(task,__import__(__name__))
+            return
+        if task.get('generatedMainReviewResume'):
+            import reference_generated_main_resume
+            reference_generated_main_resume.execute(task,__import__(__name__))
+            return
+        if req.get('returnedDetailReview'):
+            import image_engine_returned_detail
+            image_engine_returned_detail.execute(task,__import__(__name__))
+            return
+        if task.get('lifestyleSourceViewRecheck'):
+            import lifestyle_source_views
+            lifestyle_source_views.execute(task,__import__(__name__))
+            return
+        if req.get('suiteRevision'):
+            import image_engine_suite_revision
+            image_engine_suite_revision.execute(task,__import__(__name__))
+            return
+        if req.get('sourceCoreEvidenceRecovery'):
+            __import__('source_core_evidence_recovery').execute(task,__import__(__name__));return
+        if req.get('sourceMainCoverageRecheck'):
+            import source_main_coverage_recheck
+            if not source_main_coverage_recheck.execute(task,__import__(__name__)):
+                return
+        if task.get('lifestyleCompositionExtra'):
+            __import__('lifestyle_composition_extra').execute(task,__import__(__name__));return
+        if task.get('sizeNoteRecovery'):
+            __import__('size_note_recovery').execute(task,__import__(__name__));return
+        if task.get('mainStylingContextReview'):
+            if not __import__('main_styling_context').execute(task,__import__(__name__)):return
+        if task.get('foregroundMainComplianceFrameRecovery'):
+            if not __import__('foreground_compliance_frame_recovery').execute(task,__import__(__name__)):return
+        if task.get('foregroundNativeFrameRecovery'):
+            if not __import__('foreground_main_recovery').ensure_main(task,__import__(__name__)):return
+        if task.get('commercialImageReviewResume'):
+            if not __import__('commercial_image_review').ensure_main(task,__import__(__name__)):return
+        elif task.get('whiteSourceClassRecovery'):
+            if not __import__('source_main_class_disagreement').ensure_main(task,__import__(__name__)):return
+        if task.get('sourceReviewCoordinateRecovery')and not task.get('commercialImageReviewResume'):
+            if not __import__('source_review_coordinate_recovery').ensure_main(task,__import__(__name__)):return
+        if task.get('foregroundBoundarySelectionRecovery'):
+            if not __import__('foreground_boundary_selection_recovery').ensure_main(task,__import__(__name__)):return
+        source_fidelity_resume=task.get('sourceSuiteFidelityResume')
+        if source_fidelity_resume:
+            from image_engine_suite_revision import digest
+            if source_fidelity_resume.get('started') or digest(task['results'])!=source_fidelity_resume['retainedResultsDigest']:
+                raise ValueError('原过检图片已经改变或接续已开始，须先对账')
+            source_fidelity_resume['started']=True
+            save(task)
+        local_format=req.get('reusedGeneration',{})
+        if local_format.get('localCorrectionFormat')and not task.get('localCorrectionHistoryInherited'):
+            task['attempts']=json.loads(json.dumps(local_format.get('originalAttempts',[])))
+            task['automaticCorrections']=json.loads(json.dumps(local_format.get('originalAutomaticCorrections',[])))
+            if local_format.get('sourceDetailContract')is not None:task['sourceDetailContract']=json.loads(json.dumps(local_format['sourceDetailContract']))
+            task['localCorrectionHistoryInherited']=True;save(task)
         task['status']='planning' if req['mode']=='suite' else 'processing';save(task)
+        if req.get('sourceMainRecovery') or req.get('sourceMainNativeAspectRecovery'):
+            import image_engine_source_main
+            image_engine_source_main.execute(task,__import__(__name__));return
+        if req.get('sourceEvidenceReview'):
+            import image_engine_source_evidence_review
+            image_engine_source_evidence_review.execute(task,__import__(__name__));return
+        if req.get('automaticMainFramingRecovery'):
+            import image_engine_main_framing
+            image_engine_main_framing.execute(task,__import__(__name__))
+            return
+        if req.get('authorizedExtraCorrection'):
+            import image_engine_extra_correction
+            image_engine_extra_correction.execute(task,__import__(__name__))
+            return
+        if req.get('sizeTableContextRecovery'):
+            import image_engine_size_table_revision
+            image_engine_size_table_revision.context_execute(task,__import__(__name__))
+            return
+        if task.get('textOnlySizeReview'):
+            import image_engine_size_table_revision
+            image_engine_size_table_revision.text_only_execute(task,__import__(__name__))
+            return
+        if req.get('sizeTableLayoutRevision'):
+            import image_engine_size_table_revision
+            image_engine_size_table_revision.execute(task,__import__(__name__))
+            return
+        if req.get('compositionEnvelopeRecheck'):
+            import image_engine_composition_envelope
+            image_engine_composition_envelope.execute(task,__import__(__name__))
+            return
+        if req.get('sourceWornMainRevision'):
+            import image_engine_worn_main_revision
+            image_engine_worn_main_revision.execute(task,__import__(__name__))
+            return
+        if req.get('compositionMeasurement'):
+            import image_composition_unworn
+            image_composition_unworn.execute(task,__import__(__name__))
+            return
+        if task.get('localCompositionFormatRecovery'):
+            import image_engine_composition_recovery
+            image_engine_composition_recovery.execute_local_format(task,__import__(__name__))
+            return
+        if req.get('detailTemplateRevision'):
+            import image_engine_detail_revision
+            image_engine_detail_revision.execute(task,__import__(__name__))
+            return
+        if req.get('compositionRecovery'):
+            import image_engine_composition_recovery
+            image_engine_composition_recovery.execute(task,__import__(__name__))
+            return
+        if req.get('postprocessRecovery'):
+            import image_engine_recovery
+            image_engine_recovery.execute(task,get(req['postprocessRecovery']['parentTaskId']))
+            return
         if req['mode']=='suite':
             official=req.get('officialTemplates')
             if not official and not(req.get('apparelSuite',{}).get('templatePolicy')=='point-only-v1'
                     and req['apparelSuite']['counts']['seller']==0):
                 raise ValueError('新套图必须使用已核验官方配图与原文，不能回退简化蓝图')
+            if req.get('sourceDetailPolicy'):
+                import source_detail_contract as detail_contract
+                if not task.get('sourceDetailContract'):
+                    if req.get('sourceAnalysisServiceRetry'):__import__('image_engine_source_analysis_retry').before_analysis(task,__import__(__name__))
+                    inherited=req.get('reusedPlan',{}).get('sourceDetailContract')
+                    if task.get('unsubmittedMainSourceRevision'):__import__('unsubmitted_main_source_evidence').before_analysis(task,__import__(__name__))
+                    context=req.get('verifiedColourVariantSourceContext')
+                    if context:__import__('colour_variant_source_context').before_analysis(task,__import__(__name__))
+                    task['sourceDetailContract']=(json.loads(json.dumps(inherited))if inherited else detail_contract.observe(req['references'],req['referenceSha256'],json_model,**({'verified_context':context}if context else{})));save(task)
+                    if task.get('unsubmittedMainSourceRevision'):__import__('unsubmitted_main_source_evidence').after_analysis(task,__import__(__name__))
+                    if task.get('colourVariantContextRecovery'):
+                        task['colourVariantContextRecovery']['phase']='source_analysis_completed';save(task)
+                    if req.get('sourceAnalysisServiceRetry'):
+                        task['sourceAnalysisAttemptHistory'][-1]['status']='returned_and_validated';save(task)
+                detail_contract.assert_contract(task['sourceDetailContract'],req['referenceSha256'])
             planning_refs=req['references']+[r['url'] for r in official]
             planning_context={'count':req['count'],'brief':req['brief'],'noText':req['noText'],
                 'productReferenceCount':len(req['references']),
@@ -673,43 +1187,50 @@ def process(task_id):
             if req.get('sourceVariant'):
                 planning_context['sourceColour']={k:req['sourceVariant'][k]for k in('color','children','referenceType')}
             direction=prompts.director_for(req)
+            if task.get('sourceDetailContract'):
+                planning_context['sourceOnlyDetails']=task['sourceDetailContract']
+                direction+='\n'+detail_contract.prompt(task['sourceDetailContract'])
+                direction+='\nPublic artwork copy must be colour-agnostic: describe supported construction/material, not the current ground or motif shade. Product truth comes from actual photos, not prior generated artwork.' 
             if req.get('apparelSuite'):
                 import apparel_suite
                 planning_context.update(apparel_suite.planning_context(req['apparelSuite']))
             if req.get('lifestyleVarietyPolicy'):
                 from lifestyle_variety import DIRECTOR_RULE
-                direction+='\n'+DIRECTOR_RULE
+                direction+='\n'+(__import__('consistent_lifestyle').DIRECTOR_RULE if req.get('lifestyleModelPolicy') else DIRECTOR_RULE)
             direction+='\n[SHOT WIRE CONTRACT] Every shot evidence MUST be a nonempty plain string describing source-visible facts; keep optional detail crop records outside that string. copy MUST be a JSON list of zero to FOUR plain strings, each at most 120 characters. If the layout has more text zones, leave optional captions empty instead of returning a fifth string. No rich text objects, nested copy maps or protocol instructions in public copy. These schema constraints do not waive garment truth or composition checks.'
             if req.get('preserveSourcePixels'):
                 planning_context['preserveSourcePixels']=True
                 direction+='\nORIGINAL-PIXEL MODE: AI draws only a background and optional exact type, then real source photo layers are composited. For every NON-main shot return sourceLayers (1–4 layers), each {kind:wearer|detail,box:[x,y,width,height],crop:[x,y,width,height],shape:rectangle|ellipse}. Coordinates normalized to 0..1. The crop is a real region of this shot source photo, never an imagined detail. wearer retains the actual photographed person/product with background removed and aspect preserved; detail is a real photo crop filling the box. Infer these layer positions from the assigned original template artwork, not a generic layout grid. Keep fine hems fully visible on full-product cards. Vary full outfit, real pocket and hem detail placement to answer distinct buyer questions. Main needs no sourceLayers. No pose changes, new angles or generated product surfaces are available in this mode.'
-            plan=(json.loads(json.dumps(req['lifestyleRecovery']['plan'])) if req.get('lifestyleRecovery') else
+            plan=(json.loads(json.dumps(task['plan'])) if task.get('localSourcePromptFormatRecovery') or source_fidelity_resume else
+                  json.loads(json.dumps(req['lifestyleRecovery']['plan'])) if req.get('lifestyleRecovery') else
                   json.loads(json.dumps(req['reusedGeneration']['plan'])) if req.get('reusedGeneration') else
                   json.loads(json.dumps(req['reusedPlan']['proposal'])) if req.get('reusedPlan') else
                   json.loads(json.dumps(req['reusedPlates']['plan'])) if req.get('reusedPlates') else
                   __import__('shared_size_chart').size_plan(req['apparelSuite']) if req.get('sizeLayoutCompiler')=='layout-contract-v2' and req['apparelSuite']['counts']['size']==req['count'] else
+                  __import__('image_engine_planner_transport_recovery').plan(task,__import__(__name__),direction,planning_context,planning_refs) if task.get('plannerTransportRecovery') else
                   json_model(direction,planning_context,planning_refs,'official_original_template_suite_plan'))
-            task['plannerProposal']=plan;save(task)
+            if not task.get('localSourcePromptFormatRecovery') and not source_fidelity_resume:task['plannerProposal']=plan
+            save(task)
             for slot,layers in req.get('sourceLayerOverrides',{}).items():plan['shots'][int(slot)]['sourceLayers']=layers
             # A recovered generation plan already passed the full normalizer
             # before its original provider submissions. Reinterpreting injected
             # default textBox as a user-authored box is not idempotent.
-            task['plan']=(json.loads(json.dumps(plan)) if req.get('reusedGeneration') or req.get('lifestyleRecovery') else
-                normalize_shots(json.loads(json.dumps(plan)),req['count'],len(req['references']),req['noText']));save(task)
-            if req.get('apparelSuite'):
+            task['plan']=(json.loads(json.dumps(plan)) if req.get('reusedGeneration') or req.get('lifestyleRecovery') or task.get('localSourcePromptFormatRecovery') or source_fidelity_resume else
+                normalize_shots(__import__('size_plan_wire').canonicalize(plan,req),req['count'],len(req['references']),req['noText'],
+                    reference_dimensions=[asset(url)[0].size for url in req['references']]));save(task)
+            if req.get('apparelSuite') and not source_fidelity_resume:
                 task['plan']=apparel_suite.normalize_plan(task['plan'],req['apparelSuite']);save(task)
             if req.get('sizeLayoutCompiler')=='layout-contract-v2':
                 from shared_size_chart import layout_contract
                 for card in task['plan']['shots']:
                     if card.get('apparelKind')=='size':
-                        card['sizeLayoutPlannerOriginal']={k:card.get(k) for k in ('scene','camera')}
-                        card['scene']=layout_contract(req['apparelSuite']['sizeChart'])
-                        card['camera']='Use the frozen preview and exact source measurements; no product redraw.'
+                        __import__('shared_size_chart').apply_layout(card,req['apparelSuite']['sizeChart'])
                 save(task)
             plan=task['plan']
+            if req.get('sourcePatternAnchor')and not any(s.get('layout')=='detail'for s in plan['shots']):raise ValueError('真实纹理参考需要策划返回detail图位和原片sourceCrop')
             if req.get('lifestyleVarietyPolicy'):
                 from lifestyle_variety import validate_plan
-                validate_plan(plan)
+                validate_plan(plan,same_model=bool(req.get('lifestyleModelPolicy')))
             recovery=req.get('lifestyleRecovery')
             if recovery:
                 task['attempts']=json.loads(json.dumps(recovery['attempts']))
@@ -721,7 +1242,21 @@ def process(task_id):
                         'maximumRetries':1,'sourceReferencesUnchanged':True,'cause':recovery['reason']})
                 save(task)
             template_index=0
+            if task.get('returnedMainCalibrationResume',{}).get('phase')=='queued':
+                __import__('reference_main_suite_recovery').review_returned_main(task,__import__(__name__))
             for shot in plan['shots']:
+                if task.get('returnedMainCalibrationResume')and shot['index']==0:continue
+                if source_fidelity_resume and shot['index']<source_fidelity_resume['slot']:
+                    continue
+                correction_format=task.get('localAutomaticCorrectionFormatRecovery')
+                if correction_format and shot['index']<correction_format['slot']:continue
+                if correction_format and shot['index']==correction_format['slot']:
+                    __import__('automatic_correction_format_resume').execute_slot(task,shot,__import__(__name__));continue
+                local_format=task.get('localSourcePromptFormatRecovery')
+                if local_format and shot['index']<local_format['slot']:continue
+                if local_format and shot['index']==local_format['slot']:
+                    from image_engine_source_format_recovery import digest
+                    if (digest(task['results'])!=local_format['priorResultsDigest']or digest(task.get('attempts',[]))!=local_format['priorAttemptsDigest']or digest(task.get('automaticCorrections',[]))!=local_format['priorCorrectionsDigest']):raise ValueError('原图片或纠正记录改变，不能接续渲染格式')
                 template=(shot.get('officialTemplate') if req.get('apparelSuite') else
                           None if shot['layout']=='main' else official[template_index%len(official)])
                 if template:template_index+=1
@@ -737,6 +1272,21 @@ def process(task_id):
                 if shot['index']<len(previous) and previous[shot['index']].get('review',{}).get('blocking')is False:
                     kept=json.loads(json.dumps(previous[shot['index']]))
                     kept['reusedFromTaskId']=req['reusedGeneration']['parentTaskId'];task['results'].append(kept);save(task);continue
+                format_recovery=req.get('reusedGeneration',{}).get('localCorrectionFormat')
+                if format_recovery and shot['index']<format_recovery['slot']:
+                    kept=json.loads(json.dumps(previous[shot['index']]))
+                    if kept.get('automaticAttempt')!=2 or kept.get('review',{}).get('blocking')is not True:raise ValueError('原超限失败身份变化，停止')
+                    if asset(kept['image'])[1]!=kept.get('recoveryImageSha256'):raise ValueError('原失败成图字节变化')
+                    kept.update(reusedFromTaskId=req['reusedGeneration']['parentTaskId'],unchangedExhaustedFailure=True)
+                    task['results'].append(kept);save(task);continue
+                if format_recovery and shot['index']==format_recovery['slot']:
+                    # Retain the actual failing QA; do not re-evaluate unchanged
+                    # pixels to clear it. Spend only its one unused correction.
+                    failed=json.loads(json.dumps(previous[shot['index']]))
+                    failed['reusedFromTaskId']=req['reusedGeneration']['parentTaskId']
+                    task['results'].append(failed);save(task)
+                    automatic_image_correction(task,failed,failed['prompt'],failed['references'],source)
+                    continue
                 if shot.get('apparelKind')=='size' and req.get('sizeRenderingPolicy')=='verified-typeset-v1':
                     from shared_size_chart import render_candidate
                     chart=req['apparelSuite']['sizeChart'];preview=chart.get('preview')
@@ -744,7 +1294,18 @@ def process(task_id):
                     if preview:
                         display,digest=asset(preview['url'])
                         if digest!=preview['sha256']:raise ValueError('尺码图已冻结预览内容变化')
+                    automatic_preview=None
+                    if not preview:
+                        white=next((row for row in task['results'] if row.get('shot',{}).get('apparelKind')=='white'
+                            and row.get('review',{}).get('blocking')is False and row.get('review',{}).get('identityPreserved')is True),None)
+                        if white:
+                            display,digest=asset(white['image'])
+                            automatic_preview={'sourceTaskId':task['id'],'sourceResultIndex':white['index'],'url':white['image'],'sha256':digest,'reviewVerified':True}
                     result=render_candidate(chart,display,shot['index'],cache)
+                    if automatic_preview:result['renderPreview']=automatic_preview
+                elif shot.get('apparelKind')=='white'and req.get('mainProductionPolicy')=='original-source-main-v1':
+                    import image_engine_source_main
+                    result=image_engine_source_main.produce(task,shot,source,__import__(__name__))
                 elif req.get('preserveSourcePixels') and (not (req.get('apparelSuite') and shot['layout']=='detail' and not shot['copy'])
                         or __import__('image_source_layers').tiled_details(shot)):
                     import image_source_layers
@@ -769,39 +1330,75 @@ def process(task_id):
                     if req.get('fidelityPolicy'):
                         import image_fidelity as fidelity
                         truth,_=asset(source)
-                        source_mask,mask_receipt=fidelity.selection(truth,req['fidelityPolicy']['garmentKind'])
-                        anchor,anchor_box=fidelity.construction_anchor(truth,source_mask)
-                        prior_anchor=shot.get('constructionAnchor') if req.get('reusedGeneration') and shot['index']<len(previous) else None
-                        if prior_anchor:
-                            prior_pixels,_=asset(prior_anchor['url'])
-                            if prior_pixels.convert('RGB').tobytes()!=anchor.convert('RGB').tobytes() or prior_pixels.size!=anchor.size:
-                                raise ValueError('原生图结构参考像素已改变，未重发生图')
-                            anchor_asset=prior_anchor
-                        else:anchor_asset=cache(anchor)
-                        refs.append(anchor_asset['url'])
-                        shot['constructionAnchor']={'url':anchor_asset['url'],'sha256':anchor_asset['sha256'],'sourcePixelBox':list(anchor_box)}
+                        anchor=anchor_box=None
+                        use_source_crop=source_fidelity_resume and not source_fidelity_resume.get('useVerifiedMainSourceMask') and shot['sourceIndex']==source_fidelity_resume['failedSourceIndex']
+                        if use_source_crop:
+                            from source_suite_fidelity_resume import source_crop
+                            source_mask=None
+                            crop=source_crop(task,shot,truth)
+                            if crop:
+                                anchor,anchor_box=crop
+                        else:
+                            source_mask,mask_receipt=__import__('source_template_fidelity').select(task,shot,truth,__import__(__name__))
+                        if req.get('sourcePatternAnchor') and shot['layout']=='detail':
+                            import source_pattern_anchor
+                            anchor,anchor_box,pattern_receipt=source_pattern_anchor.extract(truth,shot)
+                            shot['sourcePatternAnchorReceipt']=pattern_receipt
+                        elif not use_source_crop and source_mask is not None:
+                            anchor,anchor_box=fidelity.construction_anchor(truth,source_mask)
+                        if anchor is not None:
+                            prior_anchor=shot.get('constructionAnchor') if (req.get('reusedGeneration') and shot['index']<len(previous) or task.get('localSourcePromptFormatRecovery') and shot['index']==task['localSourcePromptFormatRecovery']['slot']) else None
+                            if prior_anchor:
+                                prior_pixels,_=asset(prior_anchor['url'])
+                                if prior_pixels.convert('RGB').tobytes()!=anchor.convert('RGB').tobytes() or prior_pixels.size!=anchor.size:
+                                    raise ValueError('原生图结构参考像素已改变，未重发生图')
+                                anchor_asset=prior_anchor
+                            else:anchor_asset=cache(anchor)
+                            refs.append(anchor_asset['url'])
+                            shot['constructionAnchor']={'url':anchor_asset['url'],'sha256':anchor_asset['sha256'],'sourcePixelBox':list(anchor_box)}
                         save(task)
                     if req.get('apparelSuite'):
                         records=apparel_suite.render_references(req['apparelSuite'],shot,
                             construction_anchor=shot.get('constructionAnchor'))
                         shot['apparelReferenceRoles']=records;refs=[r['url'] for r in records];save(task)
-                    render_prompt=prompts.compile_shot(plan,shot,req['brief'],no_text=req['noText']);retry_refs=list(refs)
+                    render_prompt=prompts.compile_shot(plan,shot,req['brief'],no_text=req['noText']or bool(req.get('referenceMainSuiteRecovery')and shot.get('apparelKind')=='white'))
+                    if req.get('referenceMainSuiteRecovery')and shot.get('apparelKind')=='white':
+                        render_prompt+='\nEXPLICIT GENERATED MAIN: The source-pixel cutout instruction is superseded for this slot only. Generate from the exact verified same-colour original photographs, retaining the complete person-free flat-lay front, actual colour, pile lining, zipper, hood, sleeves, pockets and length. Pure white background, no text, people or invented construction. This is model-generated, not preserved source RGB.'
+                    if task.get('sourceDetailContract'):
+                        render_prompt+=detail_contract.prompt(task['sourceDetailContract'])
+                        extras=[r for r in req.get('apparelSuite',{}).get('references',[])if r['sameProduct'] and r['role']in('primary','same_sku','detail') and r['url']not in refs]
+                        for extra in extras:
+                            refs.append(extra['url'])
+                            shot.setdefault('apparelReferenceRoles',[]).append({**extra,'referenceImageIndex':len(refs),'purpose':'additional actual same-product structure truth; not layout or a second panel'})
+                        if extras:render_prompt+='\n[ADDITIONAL ACTUAL PRODUCT REFERENCES] '+json.dumps(shot['apparelReferenceRoles'][-len(extras):],ensure_ascii=False)
+                    if task.get('sourceDetailContract'):
+                        import render_prompt_format
+                        original_render_prompt=render_prompt
+                        render_prompt,format_receipt=render_prompt_format.compile_prompt(render_prompt,req['brief'],template['prompt']if template else '',max_chars=__import__('image_input_contract').current()['maxPromptCharacters'])
+                        task.setdefault('renderPromptFormats',{})[str(shot['index'])]={'originalPrompt':original_render_prompt,'receipt':format_receipt};save(task)
+                        if local_format and shot['index']==local_format['slot']:
+                            if refs!=local_format['originalPending']['references']or render_prompt!=local_format['compiledPrompt']:raise ValueError('原待提交渲染参考或编译指令发生变化')
+                    retry_refs=list(refs)
                     result=paid_image(task,render_prompt,refs)
-                    if req.get('fidelityPolicy'):
+                    if req.get('fidelityPolicy') and source_mask is None:
+                        result['fidelity']={'colourCorrectionApplied':False,'nativePixelsRetained':True,
+                            'localCorrectionError':(source_fidelity_resume['originalError']if use_source_crop else mask_receipt['localCorrectionError']),
+                            'sourceMeasurementReceipt':None if use_source_crop else mask_receipt,
+                            'reviewRequired':True,'qualityApproved':False}
+                    elif req.get('fidelityPolicy'):
                         # Keep the returned provider image even if local masking
                         # or calibration subsequently fails.
                         task['results'].append(result);save(task)
                         generated,_=asset(result['raw'])
                         try:
                             generated_mask,gen_receipt=fidelity.selection(generated,req['fidelityPolicy']['garmentKind'])
-                            corrected,colour_receipt=fidelity.calibrate(truth,generated,source_mask,generated_mask)
+                            corrected,colour_receipt=fidelity.measure_native(truth,generated,source_mask,generated_mask)
                             native=cache(corrected);final=cache(corrected.resize((1600,1600),Image.Resampling.LANCZOS)) if result['aspectValid'] else native
                             result.update(rawModelOutput=result['raw'],raw=native['url'],image=final['url'],
                                 fidelity={'colour':colour_receipt,'sourceMask':cache(source_mask),'resultMask':cache(generated_mask),
                                           'sourceSelection':mask_receipt,'resultSelection':gen_receipt})
                         except ValueError as error:
-                            if (not template or req.get('templateExecutionPolicy')!='official-artwork-v1'
-                                    or str(error)!='衣料边界与独立衣料证据仍冲突，不能自动换色'):raise
+                            if not __import__('source_template_fidelity').can_retain_native(task,shot,error):raise
                             # This is an optional colour transformation, not a
                             # visual verdict. Never apply a conflicting mask to
                             # a multi-panel poster; retain native pixels and
@@ -811,6 +1408,8 @@ def process(task_id):
                         save(task)
                         fidelity_source=(truth,source_mask,mask_receipt)
                 result['shot']=shot
+                if req.get('nativeMainFraming')and shot.get('apparelKind')=='white':
+                    __import__('image_main_framing').apply(result,__import__(__name__),req['fidelityPolicy']['garmentKind'],**({'native_input':True}if req.get('nativeMainMeasurementPolicy')=='original-parser-input-v1'else{}))
                 if recovery:result['automaticAttempt']=2
                 if template:
                     result['templateExecution']={'policy':req.get('templateExecutionPolicy'),
@@ -826,7 +1425,20 @@ def process(task_id):
             repair_refs=req['references']
             if req.get('generatedColourVariant'):
                 import generated_colour_variant as variants
-                prompt=variants.compile_prompt(req);repair_refs=variants.references(req)
+                if req['generatedColourVariant'].get('version')==variants.TARGET_PRIMARY_VERSION:
+                    import target_primary_colour as primary
+                    primary.inherit(task,get,save)
+                if req['generatedColourVariant'].get('version')==variants.WITNESS_VERSION:
+                    import colour_witness_revision as revision,material_colour_witness as witness
+                    revision.inherit(task,get,save)
+                    if not task.get('targetMaterialWitness'):
+                        task['targetMaterialWitness']=witness.create(req['references'][1],req['referenceSha256'][1],asset,cache,json_model);save(task)
+                    witness.assert_witness(task['targetMaterialWitness'],req['references'][1],req['referenceSha256'][1],asset)
+                if req['generatedColourVariant'].get('version')in(variants.NEXT_VERSION,variants.WITNESS_VERSION,variants.TARGET_PRIMARY_VERSION) and not task.get('targetAppearance'):
+                    import source_detail_contract as detail_contract
+                    task['targetAppearance']=detail_contract.observe([req['references'][1]],[req['referenceSha256'][1]],json_model);save(task)
+                prompt=variants.compile_prompt(req,appearance=task.get('targetAppearance'),witness=task.get('targetMaterialWitness'));repair_refs=variants.references(req)
+                if req['generatedColourVariant'].get('version')==variants.WITNESS_VERSION:repair_refs.append(task['targetMaterialWitness']['url'])
                 task['officialRepair']={'compiledPrompt':prompt,'generatedColourVariant':req['generatedColourVariant'],'needOptimize':False};save(task)
             elif req.get('reusedRepairPrompt'):
                 task['officialRepair']=req['reusedRepairPrompt'];task['reusedPromptFromTaskId']=req['reusedRepairTaskId']
@@ -913,7 +1525,7 @@ def process(task_id):
         if req.get('lifestyleVarietyPolicy'):
             from lifestyle_variety import review_set
             task['status']='reviewing';save(task)
-            task['lifestyleSetReview']=review_set(task,json_model);save(task)
+            task['lifestyleSetReview']=(__import__('consistent_lifestyle').review_set(task,json_model)if req.get('lifestyleModelPolicy')else review_set(task,json_model));save(task)
         blocking=bool(task.get('lifestyleSetReview',{}).get('blocking')) or any(not r.get('aspectValid',True) or r.get('review',{}).get('blocking') or not r.get('review',{}).get('identityPreserved',False) for r in task['results'])
         task.update(status='needs_revision' if blocking else 'completed',completed=time.time())
         task.pop('pending',None);save(task)

@@ -2,20 +2,30 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {automaticColour} from './automatic_colour_workflow.mjs';
+import {automaticColour,resumeKnownToolUpgrade} from './automatic_colour_workflow.mjs';
+import {sourceMainIntent} from './source_main_intent.mjs';
+import {sourceMainBackgroundIntent} from './source_main_background_intent.mjs';
 
 export async function runJobs(descriptor){
  const state=JSON.parse(await fs.readFile(descriptor,'utf8'));
  const task=await taskSpace(state.space),page=task.page(state.page);
  const origin=await page.evaluate(()=>location.origin);
  if(origin!==new URL(state.base).origin)throw new Error('当前页面不是目标工作台；请先在同一任务工作区打开已登录工作台');
+ const reconcileOnly=state.reconcileOnly===true;
  const persist=()=>fs.writeFile(descriptor,JSON.stringify(state,null,2));
+ const stopped=async reason=>{state.stopped={...reason,at:new Date().toISOString()};await persist();};
+ const controlStop=async()=>{
+  try{const control=JSON.parse(await fs.readFile(path.join(state.output,'batch-control.json'),'utf8'));return control.action==='stop';}
+  catch(error){if(error.code==='ENOENT')return false;throw error;}
+ };
+
  const auth=await page.evaluate(async()=>await(await fetch('/api/auth/status')).json());
  if(!auth.user?.id)throw new Error('请先在当前工作台登录');
  if(state.accountId&&String(state.accountId)!==String(auth.user.id))throw new Error('登录账号与持久任务不同，未查询或提交');
  state.accountId=auth.user.id;
  const api=async(url,data)=>page.evaluate(async({url,data,account})=>{const headers={'X-Workspace-Account':String(account)};if(data!==undefined)headers['content-type']='application/json';const r=await fetch(url,data===undefined?{headers}:{method:'POST',headers,body:JSON.stringify(data)});const body=await r.json();if(!r.ok)throw new Error((body.error||'HTTP '+r.status));return body;},{url,data,account:state.accountId});
  await persist();
+ if(state.continueToolUpgrade===true)await resumeKnownToolUpgrade({state,api,persist});
  const runtime=fileURLToPath(new URL('../assets/official-colour-runtime.js',import.meta.url));
  const module='data:text/javascript;base64,'+Buffer.from(await fs.readFile(runtime)).toString('base64');
  const upload=async(filename)=>{
@@ -24,16 +34,21 @@ export async function runJobs(descriptor){
   return {...result,sourceFile:filename,sourceFileSha256:sha256};
  };
  for(const [index,job] of state.jobs.entries()){
+  if(reconcileOnly&&!job.taskId)continue;
+  if(!reconcileOnly&&(state.stopped||await controlStop())){await stopped(state.stopped||{cause:'explicit_batch_control',nextJob:index+1});console.log(JSON.stringify({status:'batch_stopped',...state.stopped}));return;}
   try{
   const input=job.input;
+  const backgroundIntent=reconcileOnly?null:sourceMainBackgroundIntent(input);
+  if(!reconcileOnly&&job.payload&&(backgroundIntent??undefined)!==job.payload.sourceMainBackgroundPolicy)throw Error('已保存的原片背景意图不能改变；沿原任务对账');
   if(input.referenceFiles!==undefined&&(!Array.isArray(input.referenceFiles)||input.referenceFiles.length>2))throw Error('最多补充2张原图，与主图合计不超过3张');
-  for(const [key,file] of [['source',input.source],...(input.referenceFiles||[]).map((file,i)=>['reference'+i,file]),['mask',input.maskFile],['targetReference',input.targetReferenceFile]]){
+  if(!reconcileOnly)for(const [key,file] of [['source',input.source],...(input.referenceFiles||[]).map((file,i)=>['reference'+i,file]),['mask',input.maskFile],['targetReference',input.targetReferenceFile]]){
    if(!file)continue;
    if(job.uploads?.[key]){
     const current=crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');
     if(current!==job.uploads[key].sourceFileSha256)throw new Error('持久任务的原图或蒙版已改变；请新建版本目录');
    }else{job.uploads=job.uploads||{};job.uploads[key]=await upload(file);await persist();}
   }
+  if(reconcileOnly&&!job.payload)throw Error('原任务意图缺失，未提交或重建');
   if(!job.payload){
    const source=job.uploads.source.url;
    let references=[source,...(input.referenceFiles||[]).map((_,i)=>job.uploads['reference'+i].url)],mask,renderedImage,shaderReceipt,target=input.target,qualityCheckId,selectionTaskId;
@@ -43,6 +58,16 @@ export async function runJobs(descriptor){
     const hashes=[job.uploads.source.sourceFileSha256,...(input.referenceFiles||[]).map((_,i)=>job.uploads['reference'+i].sourceFileSha256)];
     if(JSON.stringify(parent.request.referenceSha256)!==JSON.stringify(hashes))throw Error('补充原图与原背景任务不一致');
     references=[...parent.request.references];
+   }
+   if(input.reuseGeneratedTaskId){
+    const parent=(await api('/api/image-engine/task?id='+encodeURIComponent(input.reuseGeneratedTaskId))).task;
+    if(parent.error==='自动纠正指令超过原12000字限制；尚未提交或消耗本图纠正额度'){
+     const hashes=[job.uploads.source.sourceFileSha256,...(input.referenceFiles||[]).map((_,i)=>job.uploads['reference'+i].sourceFileSha256)];
+     if(parent.productId!==input.productId||parent.status!=='failed'||JSON.stringify(parent.request.referenceSha256)!==JSON.stringify(hashes))throw Error('原纠正格式故障与商品或同款原图哈希不符');
+     const unique=crypto.createHash('sha256').update('image-engine-correction-format-v1:'+parent.id).digest('hex');
+     job.recoveryIdentity={parentTaskId:parent.id,originalUnsubmittedRequestId:job.recoveryIdentity?.originalUnsubmittedRequestId||job.requestId,requestId:unique,policy:'original-unused-slot-correction-only'};
+     job.requestId=unique;references=[...parent.request.references];
+    }
    }
    if(input.mode==='colour'){
     const render=async({source,mask,target,settings})=>page.evaluate(async({module,source,mask,target,settings,account})=>{
@@ -62,10 +87,47 @@ export async function runJobs(descriptor){
     reusePlateTaskId:input.reusePlateTaskId,reusePlanTaskId:input.reusePlanTaskId,reuseGeneratedTaskId:input.reuseGeneratedTaskId,sourceLayerOverrides:input.sourceLayerOverrides,
     mask,target,qualityCheckId,selectionTaskId,polish:input.polish===true,autoMask:false,originalSource:input.mode==='colour'?source:undefined,
     colourRenderer:input.mode==='colour'?'official-glsl':undefined,renderedImage,shaderReceipt};
+   if(input.authorizedExtraCorrection){
+    const grant=input.authorizedExtraCorrection;
+    const parent=(await api('/api/image-engine/task?id='+encodeURIComponent(grant.sourceTaskId))).task;
+    const hashes=[job.uploads.source.sourceFileSha256,...(input.referenceFiles||[]).map((_,i)=>job.uploads['reference'+i].sourceFileSha256)];
+    if(parent.productId!==input.productId||JSON.stringify(parent.request.referenceSha256)!==JSON.stringify(hashes))throw Error('额外纠正的原商品/参考图哈希不符');
+    job.payload={productId:input.productId,authorizedExtraCorrection:grant};
+    job.requestId=crypto.createHash('sha256').update('explicit-one-extra-main-correction-v1:'+input.productId+':'+parent.results[0].providerJobId+':3').digest('hex');
+   }
+   if(input.referenceGeneratedMain!==undefined)job.payload.referenceGeneratedMain=input.referenceGeneratedMain;
+   if(input.nativeMainFraming!==undefined)job.payload.nativeMainFraming=input.nativeMainFraming;
+   if(input.automaticMainFramingRecovery){
+    if(input.authorizedExtraCorrection)throw Error('取景不能混用额外生图授权');
+    const scope=input.automaticMainFramingRecovery;
+    const parent=(await api('/api/image-engine/task?id='+encodeURIComponent(scope.sourceTaskId))).task;
+    if(parent.productId!==input.productId||parent.request.referenceSha256?.[0]!==job.uploads.source.sourceFileSha256)throw Error('自动取景原商品和原图SHA不符');
+    job.payload={productId:input.productId,automaticMainFramingRecovery:scope};
+    const framingIdentity=scope.reviewAfterConnectFailure===true?'existing-framing-qc-connect-recovery-v1:'+input.productId+':'+parent.id:parent.request.count===1?'existing-single-main-first-output-framing-v1:'+input.productId+':'+parent.attempts[0].providerJobId:'existing-native-main-framing-v1:'+input.productId+':'+parent.results[0].providerJobId;
+    job.requestId=crypto.createHash('sha256').update(framingIdentity).digest('hex');
+   }
+   if(input.confirmedSourceAnalysisRetry){
+    if(input.authorizedExtraCorrection||input.automaticMainFramingRecovery)throw Error('原图分析恢复不能混用其他操作');
+    const grant=input.confirmedSourceAnalysisRetry;
+    const parent=(await api('/api/image-engine/task?id='+encodeURIComponent(grant.sourceTaskId))).task;
+    if(parent.productId!==input.productId||JSON.stringify(parent.request.referenceSha256)!==JSON.stringify([job.uploads.source.sourceFileSha256]))throw Error('原分析失败商品或原图SHA不符');
+    job.payload={productId:input.productId,confirmedSourceAnalysisRetry:grant};
+    const identity=grant.maximumTotalAnalysisAttempts===3?'explicit-source-analysis-service-retry-total-three-v2:'+parent.request.sourceAnalysisServiceRetry.sourceTaskId+':3':'explicit-source-analysis-service-retry-v1:'+parent.id;
+    job.requestId=crypto.createHash('sha256').update(identity).digest('hex');
+   }
+   if(input.nativeParserInput!==undefined&&!input.automaticMainFramingRecovery)job.payload.nativeParserInput=input.nativeParserInput;
+   if(backgroundIntent)job.payload.sourceMainBackgroundPolicy=backgroundIntent;
+   const mainRecoveryKeys=['sourceMainRecovery','sourceMainContextRecovery','sourceMainSelectionRecovery','sourceMainPlanContextRecovery'].filter(key=>input[key]!==undefined);
+   if(mainRecoveryKeys.length){
+    const parent=(await api('/api/image-engine/task?id='+encodeURIComponent(input[mainRecoveryKeys[0]].sourceTaskId))).task;
+    const intent=sourceMainIntent(input,parent,job.uploads.source.sourceFileSha256);
+    job.payload=intent.payload;job.requestId=intent.requestId;
+   }
    // This exact intent is durable before the first submit. Resume never changes it.
    await persist();
   }
   if(!job.taskId){
+   if(await controlStop()){await stopped({cause:'explicit_batch_control',nextJob:index+1});return;}
    job.submitState='pending';await persist();
    const result=await api('/api/image-engine/start',job.payload);job.taskId=result.task.id;job.task=result.task;job.submitState='acknowledged';await persist();
   }
@@ -107,10 +169,12 @@ export async function runJobs(descriptor){
   }
   await persist();
   console.log(JSON.stringify({job:index+1,taskId:job.taskId,status:job.task.status,files:job.downloads.map(d=>d.file)}));
+  if(!reconcileOnly&&state.stopOnNonPass===true&&job.task.status!=='completed'){await stopped({cause:'nonpassing_native_task',job:index+1,taskId:job.taskId,status:job.task.status});return;}
   if(job.executionError){job.priorExecutionErrors=[...(job.priorExecutionErrors||[]),job.executionError];delete job.executionError;await persist();}
   }catch(error){
    job.executionError={message:String(error.message||error),at:new Date().toISOString()};await persist();
    console.log(JSON.stringify({job:index+1,status:'blocked',taskId:job.taskId,error:job.executionError.message}));
+   if(!reconcileOnly&&state.stopOnNonPass===true){await stopped({cause:'execution_error',job:index+1,taskId:job.taskId,error:job.executionError.message});return;}
   }
  }
 }

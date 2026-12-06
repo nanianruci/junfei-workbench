@@ -1,6 +1,8 @@
 // Same-source catalogue observation, not guessed sleeve construction or dimensions.
+import {longHoodedCoatAttributes} from './ego-long-hooded-coat-attributes.mjs';
 export function coatProductAttributes(input,meta){
  if(meta.product_type_name!=='COAT'||!input.usPreparation?.coatFacts)return{};
+ const long=longHoodedCoatAttributes(input,meta);if(long)return long;
  const e=input.usPreparation.coatFacts,source=input.goods?.sourceUrl;
  const schema=typeof meta.schema_content==='string'?JSON.parse(meta.schema_content):meta.schema_content;
  const market=input.destination.marketplaceId,language=input.destination.languageTag;

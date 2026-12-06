@@ -24,6 +24,7 @@ def parent_watch():
 server.studio_bridge.restart_tasks();server.visual_studio.start_worker();server.colour_sets.start_worker()
 server.local_colour_tasks.start_worker()
 server.supplier_capture.start_worker()
+server.product_production.start_workers()
 threading.Thread(target=parent_watch,daemon=True).start()
 http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
 ready=app_paths.DATA/'runtime-ready.json';temp=ready.with_suffix('.tmp');temp.write_text(json.dumps({'pid':os.getpid(),'port':http.server_port}),encoding='utf-8');temp.replace(ready)

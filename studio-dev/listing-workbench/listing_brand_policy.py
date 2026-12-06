@@ -32,6 +32,11 @@ def excluded_brand_terms(product):
         attrs = supplier.get('attributes') if isinstance(supplier.get('attributes'), dict) else {}
         for key, value in attrs.items():
             if re.search(r'品牌|商标|brand|trademark', str(key), re.I):
+                # A yes/no authorization answer is not the name of a mark.
+                # Keep explicit exclusions and actual names subject to the normal policy.
+                if (re.search(r'有无|是否|有可授权|has.?brand|brand.?authori', str(key), re.I)
+                        and isinstance(value, str) and value.strip().casefold() in {'是','否','有','无','yes','no','true','false'}):
+                    continue
                 add(value)
     # Adhesive supplier copy may mention a third-party mark outside the brand attribute.
     supplier_text = ' '.join(str(value or '') for value in

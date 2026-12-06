@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {applyDescription,validateRequest,updateEgoDraft} from './ego-existing-draft.mjs';
-const request={draftId:'172528873',store:'示例店铺-美国',erpSku:'MTkzMzU-I18DXZWC',patch:{description:'Verified description'},evidence:{description:'source record'}};
+const request={draftId:'172528873',store:'示例简称护照4-美国',erpSku:'MTkzMzU-I18DXZWC',patch:{description:'Verified description'},evidence:{description:'source record'}};
 test('other store, SKU, route and host cannot be edited',async()=>{
  for(const change of [{store:'other'},{erpSku:'other'},{url:'https://www.junfeikuajing.com/#/amazon/product/172527185?type=draft'},{url:'https://example.com/#/amazon/product/172528873?type=draft'}]) {
   let fills=0;

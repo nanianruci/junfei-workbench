@@ -4,30 +4,34 @@ test -f /etc/letsencrypt/live/junfei-ip/fullchain.pem
 cat > /etc/nginx/sites-available/junfei <<'NGINX'
 server {
     listen 80 default_server;
-    server_name 101.32.128.180;
+    server_name 203.0.113.10;
     location /.well-known/acme-challenge/ { root /var/www/html; }
-    location / { return 301 https://101.32.128.180$request_uri; }
+    location / { return 301 https://203.0.113.10$request_uri; }
 }
 server {
     listen 443 ssl default_server;
-    server_name 101.32.128.180;
+    server_name 203.0.113.10;
     ssl_certificate /etc/letsencrypt/live/junfei-ip/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/junfei-ip/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     server_tokens off;
-    client_max_body_size 64m;
+    client_max_body_size 16m;
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options SAMEORIGIN always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
+    proxy_http_version 1.1;
+    proxy_set_header Host 203.0.113.10;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 900s;
+    proxy_send_timeout 900s;
+    proxy_buffering off;
     location / {
         proxy_pass http://127.0.0.1:18765;
-        proxy_http_version 1.1;
-        proxy_set_header Host 101.32.128.180;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_read_timeout 900s;
-        proxy_send_timeout 900s;
-        proxy_buffering off;
+    }
+    location = /api/state {
+        client_max_body_size 128m;
+        proxy_pass http://127.0.0.1:18765;
     }
 }
 NGINX

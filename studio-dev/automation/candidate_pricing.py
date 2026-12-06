@@ -4,7 +4,7 @@ Pure local estimate: no ledger enrollment, price update or publication.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import hashlib
 import json
 from pathlib import Path
@@ -13,12 +13,22 @@ from pathlib import Path
 def calculate(spec, config, quote_root):
     d = lambda value: Decimal(str(value))
     pricing = config['pricing']
+    if spec.get('productType', 'apparel') != 'apparel':
+        raise ValueError('此核价入口仅用于服装，不把服装实重政策用于非服装')
     if pricing.get('method') != 'quote_cost_markup':
         raise ValueError('需要当前已授权的报价定价政策')
-    required = ('purchaseCny', 'domesticCny', 'packagedWeightG', 'lengthCm', 'widthCm', 'heightCm', 'marketTotalUsd')
+    basis = pricing.get('apparel_billing_basis', 'volumetric_or_actual')
+    if basis not in ('actual_weight', 'volumetric_or_actual'):
+        raise ValueError('服装计费重政策无效')
+    required = ('purchaseCny', 'domesticCny', 'packagedWeightG', 'marketTotalUsd')
+    if basis != 'actual_weight':
+        required += ('lengthCm', 'widthCm', 'heightCm')
     if any(name not in spec or isinstance(spec[name], bool) for name in required):
-        raise ValueError('采购、国内运费、真实包装重三维及含运市场价必须齐全')
-    values = {name: d(spec[name]) for name in required}
+        raise ValueError('采购、国内运费、真实包装重量及含运市场价必须齐全；体积计费还须包装三维')
+    try:
+        values = {name: d(spec[name]) for name in required}
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError('价格或包装数据无效') from None
     if any(not value.is_finite() or value < 0 or (name != 'domesticCny' and value == 0) for name, value in values.items()):
         raise ValueError('价格或包装数据无效')
     fx = spec['gbpFxEvidence']
@@ -34,8 +44,9 @@ def calculate(spec, config, quote_root):
     scenario = pricing['draft_estimation']
     if scenario.get('scope') != 'draft_only':
         raise ValueError('缺少基础报价情景')
-    billed = max(values['packagedWeightG']/1000,
-                 values['lengthCm']*values['widthCm']*values['heightCm']/d(pricing['volumetric_divisor']))
+    actual_weight = values['packagedWeightG']/1000
+    billed = actual_weight if basis == 'actual_weight' else max(actual_weight,
+        values['lengthCm']*values['widthCm']*values['heightCm']/d(pricing['volumetric_divisor']))
     grams = (billed*1000).to_integral_value(rounding=ROUND_CEILING)
     results = {}
     for market, country, rate in [('US', 'US', d(pricing['exchange_rate_cny_per_usd'])), ('UK', 'GB', gbp_fx)]:
@@ -60,6 +71,7 @@ def calculate(spec, config, quote_root):
                 price = (total*(1+markup)/net).quantize(d('.01'), rounding=ROUND_CEILING)
                 result = {'channel': channel, 'sourceRow': row['source_row'], 'quoteSha256': hashlib.sha256(raw).hexdigest(),
                           'sourceHeader': table.get('source_header'), 'billedWeightKg': str(billed),
+                          'billingBasis': basis, 'actualPackageWeightKg': str(actual_weight),
                           'rateCnyKg': str(row['first_freight']), 'handlingCny': str(row['handling_fee']),
                           'freightCny': str(freight), 'totalCostCny': str(total), 'formulaPrice': str(price),
                           'currency': 'USD' if market == 'US' else 'GBP', 'fxCnyPerUnit': str(rate)}
@@ -70,6 +82,8 @@ def calculate(spec, config, quote_root):
             raise ValueError('该包装没有匹配的'+market+'服装报价档位')
         results[market] = sorted(candidates, key=lambda row: d(row['totalCostCny']))
     return {'supplierUrl': spec['supplierUrl'], 'inputs': spec, 'scenarios': results,
+            'productType': 'apparel', 'billingBasis': basis,
+            'billingBasisAuthorization': pricing.get('apparel_billing_authorization'),
             'selected': {market: rows[0] for market, rows in results.items()},
             'positiveEstimatedMarketProfit': d(results['US'][0]['profitAtMarketPriceCny']) > 0,
             'scope': 'quote_based_draft_base_scenario', 'publicationReady': False,

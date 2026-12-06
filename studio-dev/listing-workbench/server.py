@@ -15,7 +15,6 @@ import supplier_capture
 import competitors
 import review_insights
 import product_insights
-import sellersprite
 import market_research
 import accounts
 import visual_studio
@@ -47,6 +46,7 @@ import agent_sourcing
 import amazon_selection_capture
 import discovery_intake
 import product_progress
+import product_production
 
 ROOT = Path(__file__).resolve().parent
 DATA = app_paths.DATA
@@ -54,7 +54,7 @@ DATA.mkdir(exist_ok=True)
 (DATA / 'uploads').mkdir(exist_ok=True)
 DB = DATA / 'studio.sqlite3'
 LOCK = threading.Lock()
-STATE_BODY_LIMIT = 64 * 1024 * 1024
+STATE_BODY_LIMIT = app_paths.STATE_BODY_LIMIT
 CAPTURE_PATHS = {'/api/import/browser', '/api/selection/capture', '/api/selection/capture-seller-store'}
 EXTENSION_SESSION_PATHS = {'/api/auth/extension-status', '/api/auth/extension-logout'}
 ACCOUNT_ACTIONS = {'/api/auth/setup', '/api/auth/register', '/api/auth/login',
@@ -182,6 +182,13 @@ class Handler(BaseHTTPRequestHandler):
             import image_engine
             query=parse_qs(urlsplit(self.path).query)
             try:
+                if path=='/api/image-engine/gallery':
+                    import image_engine_gallery
+                    with database() as conn:
+                        row=conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
+                    p=next((p for p in (json.loads(row[0]) if row else {}).get('products',[]) if p['id']==query.get('productId',[''])[0]),None)
+                    if not p:raise ValueError('当前账号没有该商品')
+                    return self.reply(200,image_engine_gallery.summary(p))
                 if path=='/api/image-engine/variants':
                     import image_source_variants
                     with database() as conn:
@@ -246,6 +253,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, product_progress.summary(DATA, user['id']))
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
                 return self.reply(503, {'error':'产品任务进度暂时无法读取'})
+        if path == '/api/products/production':
+            try:
+                return self.reply(200, product_production.overview(user['id']))
+            except (sqlite3.Error, OSError, ValueError):
+                return self.reply(503, {'error':'制作队列暂时无法读取'})
         if path == '/api/workbench/skills':
             try:
                 return self.reply(200, workbench_skills.catalog())
@@ -317,6 +329,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404,{'error':'Visual asset not found'})
         if path in colour_api.GET_PATHS:
             return colour_api.get(self, path, database)
+        if path in ('/api/studio/aplus-catalog','/api/studio/aplus-templates'):
+            import aplus_templates
+            return self.reply(200, aplus_templates.catalog() if path.endswith('-catalog')
+                              else {'templates': aplus_templates.list_for(user['id'])})
         if path == '/api/studio/view':
             from urllib.parse import parse_qs
             pid=parse_qs(urlsplit(self.path).query).get('productId',[''])[0]
@@ -360,8 +376,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, accounts.users()) if user['role'] == 'admin' else self.reply(403, {'error': '仅管理员可管理账号'})
         if path in ('/assets/junfei-logo.png', '/assets/favicon.png'):
             return self.reply(200, (ROOT / path.lstrip('/')).read_bytes(), 'image/png')
-        if path == '/api/sellersprite/settings':
-            return self.reply(200, {**sellersprite.public(), 'canManage': user['role'] == 'admin'})
+
         if path.startswith('/api/discovery/'):
             import cyclic_discovery
             import discovery_browser
@@ -471,9 +486,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/workbench-design.css':
             return self.reply(200, (ROOT / 'workbench-design.css').read_bytes(), 'text/css; charset=utf-8')
         if path in ('/workbench-home.js', '/workbench-skills.js', '/product-library.js', '/supplier-capture.js', '/listing-jobs.js', '/publication-tasks.js',
-                    '/colour-api.js', '/colour-view-rules.js', '/colour-page.js', '/colour-pixel-tools.js'):
+                    '/colour-api.js', '/colour-view-rules.js', '/colour-page.js', '/colour-pixel-tools.js', '/product-production.js'):
             return self.reply(200, (ROOT / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
-        if path in ('/', '/index.html', '/openai-images.js', '/generated-gallery.js', '/product-editor.js', '/agent-center.js', '/store-rotation-setup.js', '/discovery-ui.js', '/discovery-browser-ui.js', '/selection.js', '/auth.js', '/studio-migration.js', '/colour-sets.js', '/assistant-chat.js', '/visual-studio.js', '/enhancements.js', '/images.js', '/workflow.js', '/import.js', '/competitors.js', '/sellersprite.js'):
+        if path in ('/', '/index.html', '/openai-images.js', '/generated-gallery.js', '/product-editor.js', '/agent-center.js', '/store-rotation-setup.js', '/discovery-ui.js', '/discovery-browser-ui.js', '/auth.js', '/studio-migration.js', '/colour-sets.js', '/assistant-chat.js', '/visual-studio.js', '/enhancements.js', '/images.js', '/workflow.js', '/import.js', '/competitors.js', '/model-credentials.js'):
             name = path[1:] if path.endswith('.js') else 'index.html'
             return self.reply(200, (ROOT / name).read_bytes(), 'text/javascript; charset=utf-8' if name.endswith('.js') else 'text/html; charset=utf-8')
         if path.startswith('/uploads/'):
@@ -566,6 +581,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,official_image_templates.canonical_colour_source(data.get('source')))
                 if path.endswith('/colour-recipe'):
                     import image_engine,sku_colour_recipe
+                    if data.get('patternWitnessTaskId')or data.get('patternWitnessToolTaskId'):
+                        import pattern_colour_recipe,image_tools
+                        return self.reply(200,pattern_colour_recipe.compile(data,product,image_engine,image_tools))
                     source,_=image_engine.asset(data.get('source'));mask,_=image_engine.asset(data.get('mask'))
                     if source.size!=mask.size:raise ValueError('色样选区尺寸与原图不一致')
                     if data.get('renderedImage'):
@@ -588,6 +606,25 @@ class Handler(BaseHTTPRequestHandler):
                 product=next((p for p in (json.loads(row[0]) if row else {}).get('products',[]) if p['id']==data.get('productId')),None)
                 if not product:raise ValueError('当前账号没有该商品')
                 return self.reply(200,image_source_variants.prepare(product,data))
+            if path=='/api/image-engine/gallery':
+                import image_engine_gallery
+                data=json.loads(self.read_body(64*1024))
+                if not isinstance(data,dict) or set(data)-{'productId','revision','selection','replaceSelectionSha256'}:raise ValueError('图库交接参数无效')
+                from image_quality_acceptance import enforce_account
+                enforce_account(data.get('selection'),user['id'])
+                with LOCK,database() as conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    row=conn.execute('SELECT revision,body FROM workspace WHERE id=1').fetchone()
+                    revision=row[0] if row else 0
+                    if type(data.get('revision')) is not int or data['revision']!=revision:return self.reply(409,{'error':'资料已变化，请刷新后重新核对图库'})
+                    workspace=json.loads(row[1]) if row else {}
+                    p=next((p for p in workspace.get('products',[]) if p['id']==data.get('productId')),None)
+                    if not p:raise ValueError('当前账号没有该商品')
+                    selected,_=image_engine_gallery.freeze(data.get('selection'),p)
+                    if image_engine_gallery.store_selection(p,selected,data.get('replaceSelectionSha256')):
+                        revision+=1
+                        conn.execute('INSERT OR REPLACE INTO workspace VALUES(1,?,?)',(revision,json.dumps(workspace,ensure_ascii=False)))
+                return self.reply(200,{'productId':p['id'],'revision':revision,'contentSha256':selected['contentSha256'],'colors':len(selected['skuBindings']),'humanReviewed':False,'published':False})
             if path=='/api/image-engine/start':
                 import image_engine
                 data=json.loads(self.read_body(32*1024))
@@ -618,6 +655,9 @@ class Handler(BaseHTTPRequestHandler):
                     row=conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
                 result=erp_collection.start(user['id'],json.loads(row[0]) if row else {},data)
                 return self.reply(200 if result.get('reused') else 202,{'job':result})
+            if path=='/api/products/production':
+                data=json.loads(self.read_body(1024*1024))
+                return self.reply(202,product_production.enqueue(user['id'],data))
             if path in ('/api/publication/start','/api/publication/continue','/api/publication/settings','/api/publication/commerce'):
                 data=json.loads(self.read_body(32*1024))
                 if path.endswith('/settings'):
@@ -641,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                         row=conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
                     result=publication_flow.start(user['id'],json.loads(row[0]) if row else {},data)
                 return self.reply(200 if result.get('reused') else 202,{'job':result})
-            if path in ('/api/product-library/add', '/api/product-library/review-supplement'):
+            if path == '/api/product-library/add':
                 if user['role']!='admin':
                     return self.reply(403,{'error':'只有管理员可以添加共享产品'})
                 data=json.loads(self.read_body(16384))
@@ -651,9 +691,6 @@ class Handler(BaseHTTPRequestHandler):
                         if p['id']==data.get('id')),None)
                 if p is None:
                     raise ValueError('请选择当前账号已有的产品档案')
-                if path.endswith('/review-supplement'):
-                    import discovery_review
-                    return self.reply(200, discovery_review.supplement(p, data.get('report') or {}))
                 return self.reply(200,{'created':product_library.add_product(p,DATA/'uploads')})
             if path == '/api/product-library/claim':
                 data=json.loads(self.read_body(4096))
@@ -770,8 +807,6 @@ class Handler(BaseHTTPRequestHandler):
                 with discovery_live.owner_write_guard(user['id']):
                     result = cyclic_discovery.ingest(user['id'], data)
                 return self.reply(200, result)
-            if path == '/api/selection/start':
-                return self.reply(202, market_research.start(json.loads(self.read_body(16*1024))))
             if path == '/api/selection/capture':
                 data = json.loads(self.read_body(16 * 1024))
                 observation = amazon_selection_capture.validate(data)
@@ -846,6 +881,9 @@ class Handler(BaseHTTPRequestHandler):
                 return colour_api.post(self, path, user, database, LOCK)
             if path.startswith('/api/studio/'):
                 data=json.loads(self.read_body(256*1024))
+                if path=='/api/studio/aplus-templates':
+                    import aplus_templates
+                    return self.reply(200, {'template': aplus_templates.save(user['id'],data)})
                 with database() as conn:
                     row=conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
                 workspace=json.loads(row[0]) if row else {}
@@ -892,18 +930,10 @@ class Handler(BaseHTTPRequestHandler):
                 if origin != self.origin():
                     return self.reply(403, {'error': '仅允许本软件设置页查看密钥'})
                 service = json.loads(self.read_body(1024)).get('service')
-                if service not in ('deepseek', 'apimart', 'sellersprite'):
+                if service not in ('deepseek', 'apimart'):
                     raise ValueError('未知密钥服务')
-                if service == 'sellersprite' and user['role'] != 'admin':
-                    return self.reply(403, {'error': '共用 MCP 密钥仅管理员可查看'})
-                key = provider.SETTINGS['api_key'] if service == 'deepseek' else image_provider.KEY if service == 'apimart' else sellersprite.current_key()
+                key = provider.SETTINGS['api_key'] if service == 'deepseek' else image_provider.KEY
                 return self.reply(200, {'key': key})
-            if path in ('/api/sellersprite/settings', '/api/sellersprite/test'):
-                data = json.loads(self.read_body(16384))
-                if user['role'] != 'admin' and (path.endswith('/settings') or data.get('api_key') or data.get('clearKey')):
-                    return self.reply(403, {'error': '全员共用卖家精灵 MCP，由管理员统一配置'})
-                action = sellersprite.configure if path.endswith('/settings') else sellersprite.test_key
-                return self.reply(200, action(data))
             if path == '/api/listing/rewrite':
                 data = json.loads(self.read_body(128 * 1024))
                 if data.get('productId'):
@@ -919,9 +949,41 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, provider.rewrite_field(data))
             if path == '/api/translate':
                 return self.reply(200, provider.translate_text(json.loads(self.read_body(128 * 1024))))
-            if path in ('/api/reviews/fetch', '/api/reviews/analyse'):
-                action = review_insights.collect if path.endswith('/fetch') else review_insights.analyse
-                return self.reply(200, action(json.loads(self.read_body(2 * 1024 * 1024))))
+            if path in ('/api/reviews/fetch', '/api/competitors/analyse', '/api/import/preview'):
+                import selection_handoff
+                import product_archive
+                data = json.loads(self.read_body(128 * 1024))
+                with database() as conn:
+                    row = conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
+                workspace = json.loads(row[0]) if row else {}
+                if path == '/api/import/preview':
+                    p = product_archive.find(workspace, data.get('market'), str(data.get('asin') or '').upper())
+                    if not p and data.get('source'):
+                        reused = selection_handoff.supplier_reuse(workspace, data['source'])
+                        if reused:
+                            return self.reply(200, {'asin':'', 'market':data.get('market'), 'amazonUrl':'', 'amazon':{'title':'','bullets':[],'referenceImages':[]},
+                                                   'supplier':reused['supplier'], 'warnings':['复用选品货源快照，未联网补采'], 'handoffReused':True, 'remoteCalls':0, 'chargedUnits':0})
+                    if p and p.get('selectionHandoff'):
+                        if data.get('source') and data['source'].split('?',1)[0] != p['sourceImport']['supplier']['url']:
+                            raise ValueError('货源与交接资料不同，请先在选品阶段核对新货源')
+                        return self.reply(200, {**p['sourceImport'], 'handoffReused': True, 'remoteCalls': 0, 'chargedUnits': 0})
+                    return self.reply(200, importer.preview(data))
+                p = next((p for p in workspace.get('products',[]) if p['id'] == data.get('productId')), None)
+                if not p:
+                    requested = set(re.split(r'[\s,，;；]+', str(data.get('asins') or '').strip().upper())) - {''}
+                    matches = [p for p in workspace.get('products',[]) if p.get('selectionHandoff') and requested and
+                               requested == set(re.split(r'[\s,，;；]+', str(p.get('competitorResearch',{}).get(data.get('market'),{}).get('input','')).strip())) - {''}]
+                    if len(matches) == 1:
+                        p = matches[0]
+                if p and p.get('selectionHandoff'):
+                    result = selection_handoff.reuse(p, 'reviews' if path.endswith('/fetch') else 'competitors',
+                                                      data.get('market'), asins=data.get('asins'))
+                    return self.reply(200, result)
+                if path == '/api/competitors/analyse' and data.get('source', 'public') == 'public':
+                    return self.reply(200, competitors.analyse(data))
+                raise ValueError('请在选品阶段补齐关键词与评论，再导入产品档案')
+            if path == '/api/reviews/analyse':
+                return self.reply(200, review_insights.analyse(json.loads(self.read_body(2 * 1024 * 1024))))
             if path in ('/api/asin-reference/capture', '/api/asin-reference/analyse'):
                 import asin_reference
                 import ivyea_asin_insights
@@ -935,7 +997,10 @@ class Handler(BaseHTTPRequestHandler):
                 if path.endswith('/analyse'):
                     return self.reply(200, ivyea_asin_insights.analyze(product))
                 previous = product.get('editorAsinReference') or {}
-                result = asin_reference.capture(data.get('asin'), data.get('market'), previous)
+                import selection_handoff
+                result = selection_handoff.reuse(product, 'reference', data.get('market'), asin=data.get('asin'))
+                if result is None:
+                    result = asin_reference.capture(data.get('asin'), data.get('market'), previous)
                 if previous.get('insight', {}).get('source') == ivyea_asin_insights.source(result):
                     result['insight'] = previous['insight']
                 return self.reply(200, result)
@@ -957,8 +1022,6 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise ValueError('未知素材洞察操作')
                 return self.reply(200,result)
-            if path == '/api/competitors/analyse':
-                return self.reply(200, competitors.analyse(json.loads(self.read_body(128 * 1024))))
             if path == '/api/listing/ivyea-trial':
                 import ivyea_listing_trial
                 data = json.loads(self.read_body(8192))
@@ -970,6 +1033,34 @@ class Handler(BaseHTTPRequestHandler):
                 if not product or market not in provider.MARKET_LANGUAGES:
                     raise ValueError('请选择当前账号的产品及站点')
                 return self.reply(200, ivyea_listing_trial.run(product, market))
+            if path in ('/api/selection-handoff/preview', '/api/selection-handoff/import', '/api/selection-handoff/view'):
+                import selection_handoff
+                data = json.loads(self.read_body(16 * 1024 * 1024))
+                with LOCK, database() as conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    row = conn.execute('SELECT revision,body FROM workspace WHERE id=1').fetchone()
+                    revision = row[0] if row else 0
+                    workspace = json.loads(row[1]) if row else {'products': [], 'copy': {}, 'reviews': {}}
+                    if path.endswith('/view'):
+                        p = next((p for p in workspace.get('products', []) if p['id'] == data.get('productId')), None)
+                        if not p or not p.get('selectionHandoff'):
+                            raise ValueError('当前账号没有该选品交接档案')
+                        return self.reply(200, {'handoff': p['selectionHandoff'], 'remoteCalls': 0, 'chargedUnits': 0})
+                    bundle = data.get('bundle')
+                    if path.endswith('/preview'):
+                        bundle = selection_handoff.validate(bundle, user['id'])
+                        import product_archive
+                        existing = product_archive.find(workspace, bundle['market'], bundle['asin'])
+                        return self.reply(200, {'title': bundle['title'], 'asin': bundle['asin'], 'market': bundle['market'],
+                                               'currentSha256': (existing or {}).get('selectionHandoff', {}).get('sha256'),
+                                               'completeness': selection_handoff.completeness(bundle), 'remoteCalls': 0, 'chargedUnits': 0})
+                    if data.get('revision') != revision:
+                        return self.reply(409, {'error': '产品档案已变化，请刷新后重新核对导入', 'revision': revision})
+                    result = selection_handoff.ingest(workspace, user, bundle, replace_sha256=data.get('replaceSha256'))
+                    if result['changed']:
+                        revision += 1
+                        conn.execute('INSERT OR REPLACE INTO workspace VALUES (1,?,?)', (revision, json.dumps(workspace, ensure_ascii=False)))
+                    return self.reply(200, {**result, 'revision': revision})
             if path == '/api/import/browser':
                 data = json.loads(self.read_body(1024 * 1024))
                 with LOCK, database() as conn:
@@ -996,12 +1087,32 @@ class Handler(BaseHTTPRequestHandler):
                     reconnect_missing_browser=data.get('reconnectMissingBrowser', False)))
             if path == '/api/supplier-capture/result':
                 data = json.loads(self.read_body(4096))
+                import selection_handoff
+                with database() as conn:
+                    row = conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
+                if 'productionObservation' in data:
+                    import production_supplier_observation
+                    return self.reply(200, production_supplier_observation.result(user['id'], json.loads(row[0]) if row else {}, data, supplier_capture))
+                reused = selection_handoff.supplier_reuse(json.loads(row[0]) if row else {}, data.get('url'))
+                if reused:
+                    if data.get('refresh') is not None:
+                        raise ValueError('该货源已从选品交接，请在选品阶段更新资料包；工作台未重复采集')
+                    return self.reply(200, reused)
                 return self.reply(200, supplier_capture.item(data.get('url')))
             if path == '/api/supplier-capture/request':
                 data = json.loads(self.read_body(4096))
-                return self.reply(200, supplier_capture.request(data.get('url')))
-            if path == '/api/import/preview':
-                return self.reply(200, importer.preview(json.loads(self.read_body(8192))))
+                import selection_handoff
+                with database() as conn:
+                    row = conn.execute('SELECT body FROM workspace WHERE id=1').fetchone()
+                if 'productionObservation' in data:
+                    import production_supplier_observation
+                    return self.reply(200, production_supplier_observation.request(user['id'], json.loads(row[0]) if row else {}, data, supplier_capture))
+                reused = selection_handoff.supplier_reuse(json.loads(row[0]) if row else {}, data.get('url'))
+                if reused:
+                    if data.get('refresh') is not None:
+                        raise ValueError('该货源已从选品交接，请在选品阶段更新资料包；工作台未重复采集')
+                    return self.reply(200, reused)
+                return self.reply(200, supplier_capture.request(data.get('url'), refresh=data.get('refresh')))
             if path in ('/api/image/settings', '/api/image/test', '/api/image/generate', '/api/image/poll', '/api/image/budget-settle', '/api/image/budget-quote'):
                 action = {'/api/image/settings': image_provider.configure, '/api/image/test': image_provider.test_key, '/api/image/generate': image_provider.submit, '/api/image/poll': image_provider.poll, '/api/image/budget-settle': image_provider.settle_budget, '/api/image/budget-quote': image_provider.budget_quote}[path]
                 data = json.loads(self.read_body(64 * 1024))
@@ -1087,6 +1198,7 @@ if __name__ == '__main__':
     visual_studio.start_worker()
     colour_sets.start_worker()
     start_supplier_workers()
+    product_production.start_workers()
     deploy=DATA/'deployment.json'
     if deploy.is_file() and not local_mode():
         config=json.loads(deploy.read_text(encoding='utf-8'))

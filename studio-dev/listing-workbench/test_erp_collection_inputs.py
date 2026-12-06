@@ -15,6 +15,15 @@ class InputsTests(unittest.TestCase):
         with patch.object(inputs,'selection_quote',return_value=None):
             with self.assertRaisesRegex(ValueError,'售价'):inputs.commerce(2,p,self.d,self.rows)
 
+    def test_saved_sku_stock_override_keeps_short_supply_quantity(self):
+        self.p['erpDelivery']={'US':{'variantQuantities':{'P-M':82}}}
+        self.assertEqual(inputs.commerce(2,self.p,self.d,self.rows)['variantQuantities'],{'P-S':88,'P-M':82})
+        for invalid in (True,-1,2.5,'88.0'):
+            self.p['erpDelivery']['US']['variantQuantities']={'P-M':invalid}
+            with self.assertRaises(ValueError):inputs.commerce(2,self.p,self.d,self.rows)
+        self.p['erpDelivery']['US']['variantQuantities']={'OTHER':82}
+        with self.assertRaises(ValueError):inputs.commerce(2,self.p,self.d,self.rows)
+
     def test_legacy_receipt_only_applies_to_its_original_account_product_and_market(self):
         p={'id':'P'};prior={'accountId':2,'productId':'P','marketplace':'US','destination':{'purchaseCny':'39'},'goodsItems':[{'sku':'P-S','price':'25.64'},{'sku':'P-M','price':'25.64'}]}
         with patch.object(inputs,'selection_quote',return_value=None):

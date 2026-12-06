@@ -227,6 +227,21 @@ test('native conditional size enums uniquely prove the class and target system w
  assert.equal(schemaVariation(suggested,[{size:'numeric_1'}]).sizeAttributes.size_class,'numeric');
 });
 
+test('2XL resolves to xx_l only in the proven target Alpha pool, not the global 2x_l decoy',()=>{
+ const meta=conditionalShirtSchema();
+ const field=meta.schema_content.properties.shirt_size.items.properties.size;
+ field.enum.push('2x_l');
+ const result=schemaVariation(meta,[{size:'M'},{size:'XL'},{size:'2XL'},{size:'3XL'}]);
+ assert.deepEqual(result.sizeValues,{M:'m',XL:'x_l','2XL':'xx_l','3XL':'3x_l'});
+ assert.equal(result.sizeAttributes.size_class,'alpha');
+ assert.ok(!result.sizeAttributeSchema.properties.size.enum.includes('2x_l'));
+ const other=structuredClone(meta.schema_content.allOf[0].else.else);
+ other.if.properties.shirt_size.items.allOf[1].properties.size_system.enum=['other-system'];
+ other.then.properties.shirt_size.items.properties.size.enum=['m','x_l','2x_l','3x_l'];
+ meta.schema_content.allOf.push(other);
+ assert.equal(schemaVariation(meta,[{size:'2XL'}]).sizeValues['2XL'],'xx_l');
+});
+
 test('SKIRT uses its native size field and proves the class separately for US and GB',()=>{
  const items=['Brown','Black','White'].flatMap(color=>['S','M'].map(size=>({color,size})));
  for(const [country,system] of [['US','as1'],['GB','as4']]){

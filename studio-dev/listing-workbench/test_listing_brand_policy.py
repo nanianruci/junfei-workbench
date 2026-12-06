@@ -3,6 +3,11 @@ import listing_brand_policy as policy
 
 
 class ListingBrandPolicyTests(unittest.TestCase):
+    def test_brand_questionnaire_answers_are_not_mark_names(self):
+        product={'brandExclusions':['否'], 'sourceImport':{'supplier':{'attributes':{
+            '品牌':'Actual Brand', '有可授权的自有品牌':'否', '是否有品牌':'是'}}}}
+        self.assertEqual(policy.excluded_brand_terms(product), ['否','Actual Brand'])
+
     def test_supplier_brand_and_adhesive_mark_are_excluded_without_authorization(self):
         product = {'brand': 'Generic', 'sourceImport': {'supplier': {
             'attributes': {'品牌': '祥亚', '背胶': '3M背胶'}}}}

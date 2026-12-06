@@ -79,26 +79,36 @@ async function refreshProductPublicationStatus(){
  clearTimeout(productPublicationTimer);
  if(typeof signedUser==='undefined'||!signedUser||!serverReady||!['products','home'].includes(view))return;
  const owner=signedUser;
- if(productPublicationRequest===owner)return;
+ if(productPublicationRequest?.owner===owner)return;
  if(productPublicationOwner!==owner.id){productPublicationOwner=owner.id;productPublicationJobs=[];productProductionProgress=[];}
- productPublicationRequest=owner;
+ const request={owner};
+ productPublicationRequest=request;
  try{
   const results=await Promise.allSettled(['/api/publication/list','/api/products/progress'].map(async path=>{
    const response=await fetch(path,{headers:{'X-Workspace-Account':String(owner.id)}});
    const data=await response.json();if(!response.ok)throw Error(data.error||'任务状态读取失败');return data;
   }));
-  if(signedUser!==owner)return;
+  if(signedUser!==owner||productPublicationRequest!==request)return;
   const before=JSON.stringify(state.products.map(p=>[productCompletionRecord(p),productDisplayStatus(p)]));
   const publication=results[0].status==='fulfilled'?results[0].value:null;
   const progress=results[1].status==='fulfilled'?results[1].value:null;
+  const publicationChanged=Array.isArray(publication?.jobs)&&JSON.stringify(publication.jobs)!==JSON.stringify(productPublicationJobs);
   if(Array.isArray(publication?.jobs))productPublicationJobs=publication.jobs;
   if(Array.isArray(progress?.products))productProductionProgress=progress.products;
   const after=JSON.stringify(state.products.map(p=>[productCompletionRecord(p),productDisplayStatus(p)]));
-  if(before!==after&&view==='products')render();
-  if((productPublicationJobs.some(j=>['queued','running'].includes(j.status))||productProductionProgress.some(p=>p.running===true))&&['products','home'].includes(view))
-   productPublicationTimer=setTimeout(()=>void refreshProductPublicationStatus(),5000);
+  if(view==='products'){
+   if(before!==after)render();
+   else if(publicationChanged&&document.getElementById('rows'))drawRows();
+  }
  }catch{ /* Existing saved receipts still render; a failed read never completes a product. */ }
- finally{if(productPublicationRequest===owner)productPublicationRequest=null;}
+ finally{
+  if(productPublicationRequest===request){
+   productPublicationRequest=null;
+   const active=productPublicationJobs.some(j=>['queued','running'].includes(j.status))||productProductionProgress.some(p=>p.running===true);
+   if(signedUser===owner&&(view==='products'||(view==='home'&&active)))
+    productPublicationTimer=setTimeout(()=>void refreshProductPublicationStatus(),active?5000:30000);
+  }
+ }
 }
 
 /* Publication ledger is separate from draft-only ERP delivery tasks. */

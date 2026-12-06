@@ -195,7 +195,7 @@ class ColourQuality(unittest.TestCase):
     def test_short_storage_paths_fit_actual_data_prefix_and_keep_full_binding_key(self):
         result = self.run_gate(reference=self.source)
         prefix = PureWindowsPath('C:/Users/ExampleUser00/Documents/ChatGPT/钧飞工作台/artifacts/'
-            'junfei-pilot-20261121/trial-data/automatic-image-quality')
+            'junfei-pilot-20261121/example-data/automatic-image-quality')
         self.assertEqual(result['storageVersion'], 'short-path-v2')
         self.assertEqual(result['version'], 'automatic-colour-quality-v6-protected-rgba-evidence')
         self.assertEqual(len(result['qualityId']), 64)

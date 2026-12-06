@@ -33,6 +33,18 @@ def asin_cover(reference):
     return images[0] if images and asin_reference.media_key(images[0]) else ''
 
 
+def original_review_queries_empty(report, market, asins):
+    if not isinstance(report, dict):
+        return False
+    sources = report.get('sources') or []
+    return (report.get('market') == market and not report.get('error') and report.get('samples') == []
+            and set(re.findall(asin_reference.ASIN, report.get('input') or '')) == set(asins)
+            and isinstance(sources, list) and all(isinstance(source, dict) for source in sources)
+            and sorted(source.get('asin', '') for source in sources) == sorted(asins)
+            and all(source.get('status') == 'empty' and source.get('count') == 0
+                    and source.get('pages') == 2 for source in sources))
+
+
 def discovery_snapshot(product):
     selection = discovery_research(product)
     if not selection:
@@ -52,15 +64,14 @@ def discovery_snapshot(product):
     reviews = (product.get('reviewResearch') or {}).get(market) or {}
     if (keywords.get('source') != 'sellersprite' or not keywords.get('keywords')
             or set(re.findall(ASIN, keywords.get('input') or '')) != set(asins)):
-        raise ValueError('请先用已核实的竞品 ASIN 获取卖家精灵关键词')
+        raise ValueError('请导入已核实竞品 ASIN 的选品关键词')
     if (not reviews.get('samples') or not reviews.get('analysis')
             or set(re.findall(ASIN, reviews.get('input') or '')) != set(asins)):
-        raise ValueError('请先获取并分析这批竞品 ASIN 的买家评论')
+        raise ValueError('请导入这批竞品 ASIN 的买家评论并完成分析')
     extra = reviews.get('supplement')
     if extra is not None:
-        from discovery_review import original_empty
-        original_sources = [source for source in reviews['sources'] if source.get('asin') in asins]
-        if (not original_empty({**reviews, 'samples': [], 'sources': original_sources}, market, asins)
+        original_sources = [source for source in (reviews.get('sources') or []) if source.get('asin') in asins]
+        if (not original_review_queries_empty({**reviews, 'samples': [], 'sources': original_sources}, market, asins)
                 or extra.get('asin') in {asin, *asins} or extra.get('parentAsin') in {asin, captured.get('parentAsin'), *parents}
                 or extra.get('market') != market or not extra.get('structureEvidence')
                 or type(extra.get('rank')) is not int or extra['rank'] <= 0

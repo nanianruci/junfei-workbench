@@ -157,7 +157,7 @@ class AgentCenterTests(unittest.TestCase):
 
     def test_unverified_market_candidate_blocks_paid_research(self):
         self.product['selectionResearch'] = {'reference': {'asin': 'B012345678'}}
-        task = self.create(taskMode='production', autoResearch=True, researchAsins='B012345678')
+        task = self.create(taskMode='production', autoListing=True)
         with patch.object(agent_research, 'collect') as collect:
             result = self.run_sync(task)
         collect.assert_not_called()
@@ -173,7 +173,7 @@ class AgentCenterTests(unittest.TestCase):
             supplierVariantCoverage={'productId':'p1','sourceUrl':'https://detail.1688.com/offer/123.html',
                 'checkedAt':'2026-11-05T05:12:32.465Z','evidence':'supplier-page.json',
                 'supplierObservedColors':['Black'],'supplierObservedSizes':['M']})
-        task = self.create(taskMode='production', autoResearch=True, researchAsins='B012345678')
+        task = self.create(taskMode='production', autoListing=True)
         with patch('agent_selection.inspect',return_value={'ok':True,'issues':[]}), \
                 patch.object(agent_research,'collect') as collect:
             result = self.run_sync(task)
@@ -254,19 +254,6 @@ class AgentCenterTests(unittest.TestCase):
             agent.create(1, dict(goal='检查并制作', profileId=self.profile['id'], productId='p1', taskMode='production', autoListing=True))
         with self.assertRaisesRegex(ValueError, '必须为本任务填写人民币费用预算'):
             agent.create(1, dict(goal='检查并制作', profileId=self.profile['id'], productId='p1', aiPlanning=True))
-        with self.assertRaisesRegex(ValueError, '必须为本任务填写人民币费用预算'):
-            agent.create(1, dict(goal='检查并制作', profileId=self.profile['id'], productId='p1', taskMode='production', autoResearch=True))
-
-    def research_fixture(self):
-        self.product['competitorResearch'] = {}
-        self.workspace['copy'] = {}
-        self.workspace['reviews'] = {}
-        task = self.create(taskMode='production', autoResearch=True, autoListing=True, researchAsins='B0FVS1X3SP')
-        with closing(sqlite3.connect(self.root / 'studio.sqlite3')) as c, c:
-            c.execute('CREATE TABLE workspace (id INTEGER PRIMARY KEY, revision INTEGER, body TEXT)')
-            c.execute('INSERT INTO workspace VALUES(1,1,?)', (json.dumps(self.workspace),))
-        self.workspace_patch.stop()
-        return task
 
     def research_report(self):
         return {'market': 'US', 'source': 'sellersprite',
@@ -279,26 +266,6 @@ class AgentCenterTests(unittest.TestCase):
         for asins in ('https://example.com', '123', 'B0FVS1X3SP;wrong'):
             with self.subTest(asins=asins), self.assertRaises(ValueError):
                 self.create(taskMode='production', autoResearch=True, researchAsins=asins)
-
-    def test_research_plan_task_accepts_empty_asins_then_attaches_verified_input(self):
-        self.product['competitorResearch'] = {}
-        task = self.create(taskMode='production', autoResearch=True)
-        self.assertEqual(task['researchAsins'], [])
-        updated = agent.set_research_asins(1, task['id'], 'b0fvs1x3sp, B0FVS1X3SP')
-        self.assertEqual(updated['researchAsins'], ['B0FVS1X3SP'])
-        self.assertEqual(agent.detail(1, task['id'])['events'][-1]['kind'], 'research_asins_set')
-        with self.assertRaises(ValueError): agent.set_research_asins(1, task['id'], '')
-
-    def test_missing_research_asins_persist_browser_plan_for_download(self):
-        self.product['competitorResearch'] = {}
-        task = self.create(taskMode='production', autoResearch=True)
-        result = agent_research.collect(1, agent.detail(1, task['id']))
-        self.assertTrue(result['needsCompetitorAsins'])
-        self.assertTrue(result['researchSearchPlan']['amazonUrl'])
-        stored = agent.detail(1, task['id'])
-        self.assertTrue(stored['researchPlanAvailable'])
-        self.assertEqual(agent_research.plan_report(1, task['id'])['amazonUrl'], result['researchSearchPlan']['amazonUrl'])
-        self.assertIn('research_plan_saved', [event['kind'] for event in stored['events']])
 
     def test_research_candidates_are_selected_only_from_matching_front_search_observations(self):
         self.product['competitorResearch'] = {}
@@ -318,7 +285,7 @@ class AgentCenterTests(unittest.TestCase):
             'search': {'query': 'Silicone Door Weather Stripping Seal', 'results': [
                 {'asin': 'B077777777', 'title': 'Silicone Door Weather Stripping Seal 45mm 5m'}]}}
         ]
-        task = self.create(taskMode='production', autoResearch=True)
+        task = self.create(taskMode='production')
         choices = agent_research.observed_competitors(agent.detail(1, task['id']))
         self.assertEqual([row['asin'] for row in choices], ['B099999999'])
         self.assertGreaterEqual(choices[0]['score'], 0.25)
@@ -338,40 +305,6 @@ class AgentCenterTests(unittest.TestCase):
                                    'results': [{'asin': 'B088888888', 'title': 'Garden hose nozzle'}]}}]}
         self.assertEqual(agent_research.observed_competitors({'snapshot': {'product': product},
                             'profile': {'marketplace': 'US'}}), [])
-
-    def test_automatic_research_selection_is_persisted_before_external_call(self):
-        self.product['competitorResearch'] = {}
-        self.product['name'] = 'Silicone Door Weather Stripping Seal 45mm 5m'
-        self.product['asin'] = 'B012345678'
-        self.product['selectionObservations'] = [{
-            'asin': 'B012345678', 'marketplace': 'US', 'captureType': 'browser_front_search',
-            'url': 'https://www.amazon.com/s?k=Silicone+Door+Weather+Stripping+Seal',
-            'capturedAt': '2026-11-01T10:00:00Z',
-            'search': {'query': 'Silicone Door Weather Stripping Seal', 'results': [
-                {'asin': 'B099999999', 'title': 'Silicone Door Weather Stripping Seal 45mm 5m Brown'}]}}]
-        task = self.create(taskMode='production', autoResearch=True)
-        with closing(sqlite3.connect(self.root / 'studio.sqlite3')) as c, c:
-            c.execute('CREATE TABLE workspace (id INTEGER PRIMARY KEY, revision INTEGER, body TEXT)')
-            c.execute('INSERT INTO workspace VALUES(1,1,?)', (json.dumps(self.workspace),))
-        with agent.LOCK, closing(agent.connect()) as c, c:
-            stored = agent.owned(c, 1, task['id'])
-            stored.update(status='running', results={'facts': {'ok': True}})
-            agent.put(c, stored)
-        agent.ACTIVE.add(task['id'])
-        def analyse(payload):
-            persisted = agent.detail(1, task['id'])
-            self.assertEqual(persisted['researchAsins'], ['B099999999'])
-            self.assertEqual(persisted['researchCandidateSelection'][0]['status'], 'research_candidate_unverified')
-            return self.research_report()
-        with patch('provider.settings_public', return_value={'hasKey': True}), \
-             patch('sellersprite.public', return_value={'hasKey': True}), \
-             patch('competitors.analyse', side_effect=analyse) as external:
-            result = agent_research.collect(1, agent.detail(1, task['id']))
-        agent.ACTIVE.discard(task['id'])
-        self.assertTrue(result['ok'])
-        self.assertEqual(external.call_args.args[0]['asins'], 'B099999999')
-        event_kinds = [event['kind'] for event in agent.detail(1, task['id'])['events']]
-        self.assertLess(event_kinds.index('research_candidates_selected'), event_kinds.index('research_started'))
 
     def test_adopt_sourcing_candidate_requires_observed_offer_and_updates_product(self):
         self.product['competitorResearch'] = {}
@@ -503,129 +436,45 @@ class AgentCenterTests(unittest.TestCase):
         task = self.create(taskMode='production')
         self.assertEqual(task['workspaceRevision'], 7)
 
-    def test_production_runner_stops_after_failed_research_gate(self):
-        task = self.create(taskMode='production', autoResearch=True, researchAsins='B0FVS1X3SP')
-        with agent.LOCK, closing(agent.connect()) as c, c:
-            stored = agent.owned(c, 1, task['id'])
-            stored.update(status='queued', cursor=2, results={'plan': {'ok': True}, 'facts': {'ok': True}})
-            agent.put(c, stored)
-        with patch('agent_research.collect', return_value={'ok': False, 'issues': ['研究失败']}):
-            with patch('agent_center.threading.Thread.start'):
-                agent.start(1, task['id'])
-            agent.run(1, task['id'])
-            result = agent.detail(1, task['id'])
+    def test_production_runner_blocks_missing_archived_research_without_request(self):
+        self.product.pop('competitorResearch', None)
+        task = self.create(taskMode='production', autoListing=True, autoSourcing=False)
+        with patch('competitors.analyse') as analyse, patch('provider.generate_listing') as generate:
+            result = self.run_sync(task)
+        self.assertFalse(result['results']['research']['ok'])
         self.assertEqual(result['status'], 'blocked')
-        self.assertEqual(result['cursor'], 3)
-        self.assertNotIn('listing', result['results'])
-        self.assertIn('竞品关键词检查未通过', result['reason'])
+        self.assertNotIn('researchAttempt', result)
+        analyse.assert_not_called()
+        generate.assert_not_called()
 
     def test_research_then_listing_runner_uses_saved_evidence_once(self):
-        task = self.research_fixture()
-        with patch('provider.settings_public', return_value={'hasKey': True}), patch('sellersprite.public', return_value={'hasKey': True}), patch('competitors.analyse', return_value=self.research_report()) as analyse, patch('provider.generate_listing', return_value={'copy': self.listing}) as generate, patch.dict(agent.TOOLS, {'images': lambda task: {'ok': True}}):
-            result = self.run_sync(task)
-            self.assertEqual(result['status'], 'blocked')
-            self.assertTrue(result['researchReportAvailable'])
-            self.assertTrue(result['listingDraftAvailable'])
-            self.assertTrue(result['results']['research']['ok'])
-            self.assertFalse(result['exportAvailable'])
-            self.assertIsNone(result['paidSpendCny'])
-            used_product = generate.call_args.args[0]
-            self.assertEqual(used_product['competitorResearch']['US']['keywords'][0]['phrase'], 'cotton item')
-            saved = agent.load_workspace()['products'][0]['competitorResearch']['US']
-            self.assertEqual(saved['sources'][0]['asin'], 'B0FVS1X3SP')
-            self.assertIsNone(saved['keywords'][0]['metrics'][0]['searches'])
-            agent.recheck(1, task['id'])
-            self.run_sync(task)
-            self.assertEqual(analyse.call_count, 1)
-            self.assertEqual(generate.call_count, 1)
-        with self.assertRaises(ValueError): agent_research.report(2, task['id'])
-
-    def test_research_usage_and_model_are_saved_without_sensitive_fields(self):
-        task = self.research_fixture()
-        report = self.research_report()
-        report.update({
-            'usage': {
-                'prompt_tokens': 12,
-                'completion_tokens': 34,
-                'total_tokens': 46,
-                'secret': 'drop',
-                'raw_response': {'token': 'drop'},
-            },
-            'model': 'fixture-research-model',
-            'api_key': 'drop',
-        })
+        self.product['competitorResearch'] = {'US': self.research_report()}
+        self.workspace.update(copy={}, reviews={})
+        task = self.create(taskMode='production', autoListing=True, autoSourcing=False)
         with patch('provider.settings_public', return_value={'hasKey': True}), \
-             patch('sellersprite.public', return_value={'hasKey': True}), \
-             patch('competitors.analyse', return_value=report), \
-             patch('provider.generate_listing', return_value={'copy': self.listing}), \
-             patch.dict(agent.TOOLS, {'images': lambda task: {'ok': True}}):
-            self.run_sync(task)
-        saved = agent.detail(1, task['id'])['researchAttempt']
-        self.assertEqual(saved['usage'], {'prompt_tokens': 12, 'completion_tokens': 34, 'total_tokens': 46})
-        self.assertEqual(saved['model'], 'fixture-research-model')
-        events = agent.detail(1, task['id'])['events']
-        self.assertTrue(any(item['kind'] == 'research_applied' for item in events))
-        research_event = next(item for item in reversed(events) if item['kind'] == 'research_saved')
-        self.assertEqual(research_event['usage'], saved['usage'])
-        self.assertEqual(research_event['model'], saved['model'])
-        self.assertNotIn('secret', saved['usage'])
-        self.assertNotIn('api_key', research_event)
-        report = agent_research.report(1, task['id'])
-        self.assertEqual(report['usage'], saved['usage'])
-        self.assertNotIn('api_key', report)
-        self.assertNotIn('raw_response', report)
+             patch('competitors.analyse') as analyse, \
+             patch('provider.generate_listing', return_value={'copy': self.listing}) as generate:
+            result = self.run_sync(task)
+        self.assertTrue(result['results']['research']['ok'])
+        self.assertTrue(result['listingDraftAvailable'])
+        self.assertNotIn('researchAttempt', result)
+        self.assertEqual(generate.call_args.args[0]['competitorResearch']['US'], self.research_report())
+        analyse.assert_not_called()
 
-    def test_failed_research_saved_without_requery_or_overwrite(self):
-        task = self.research_fixture()
-        failed = {'market': 'US', 'sources': [{'asin': 'B0FVS1X3SP', 'status': 'failed', 'error': 'Login required'}], 'keywords': []}
-        with patch('provider.settings_public', return_value={'hasKey': True}), patch('sellersprite.public', return_value={'hasKey': True}), patch('competitors.analyse', return_value=failed) as analyse, patch('provider.generate_listing') as generate, patch.dict(agent.TOOLS, {'images': lambda task: {'ok': True}}):
-            result = self.run_sync(task)
-            self.assertFalse(result['results']['research']['ok'])
-            self.assertTrue(result['researchReportAvailable'])
-            self.assertEqual(agent.load_workspace()['products'][0]['competitorResearch'], {})
-            agent.recheck(1, task['id'])
-            self.run_sync(task)
-            self.assertEqual(analyse.call_count, 1)
-            generate.assert_not_called()
-
-    def test_research_timeout_remains_uncertain_without_retry(self):
-        task = self.research_fixture()
-        with patch('provider.settings_public', return_value={'hasKey': True}), patch('sellersprite.public', return_value={'hasKey': True}), patch('competitors.analyse', side_effect=TimeoutError) as analyse:
-            result = self.run_sync(task)
-            self.assertEqual(result['status'], 'needs_review')
-            self.assertEqual(result['researchAttempt']['state'], 'started')
-            with self.assertRaises(ValueError): agent.recheck(1, task['id'])
-            with self.assertRaises(ValueError): agent.start(1, task['id'])
-            self.assertEqual(analyse.call_count, 1)
-
-    def test_missing_research_credentials_do_not_consume_attempt(self):
-        task = self.research_fixture()
-        with patch('provider.settings_public', return_value={'hasKey': False}), patch('competitors.analyse') as analyse, patch('provider.generate_listing') as generate, patch.dict(agent.TOOLS, {'images': lambda task: {'ok': True}}):
-            result = self.run_sync(task)
-            self.assertEqual(result['status'], 'blocked')
-            self.assertNotIn('researchAttempt', result)
-            analyse.assert_not_called()
-            generate.assert_not_called()
-
-    def test_research_does_not_overwrite_changes_during_collection(self):
-        task = self.research_fixture()
-        def changed_report(data):
-            with closing(sqlite3.connect(self.root / 'studio.sqlite3')) as c, c:
-                body = json.loads(c.execute('SELECT body FROM workspace').fetchone()[0])
-                body['products'][0]['material'] = 'Updated during request'
-                c.execute('UPDATE workspace SET revision=2,body=?', (json.dumps(body),))
-            return self.research_report()
-        with patch('provider.settings_public', return_value={'hasKey': True}), patch('sellersprite.public', return_value={'hasKey': True}), patch('competitors.analyse', side_effect=changed_report) as analyse, patch.dict(agent.TOOLS, {'images': lambda task: {'ok': True}}):
-            result = self.run_sync(task)
-            self.assertFalse(result['results']['research']['ok'])
-            self.assertTrue(result['researchReportAvailable'])
-            saved = agent.load_workspace()['products'][0]
-            self.assertEqual(saved['material'], 'Updated during request')
-            self.assertEqual(saved['competitorResearch'], {})
-            agent.recheck(1, task['id'])
-            result = self.run_sync(task)
-            self.assertFalse(result['results']['research']['ok'])
-            self.assertEqual(analyse.call_count, 1)
+    def test_historical_unknown_research_attempt_is_preserved(self):
+        self.product.pop('competitorResearch', None)
+        task = self.create(taskMode='production', autoListing=True, autoSourcing=False)
+        attempt = {'state': 'started', 'at': 123}
+        with closing(agent.connect()) as db, db:
+            stored = agent.owned(db, 1, task['id'])
+            stored.update(autoResearch=True, researchAttempt=attempt)
+            agent.put(db, stored)
+        with patch('competitors.analyse') as analyse, patch('provider.generate_listing') as generate:
+            with self.assertRaises(ValueError):
+                agent_research.collect(1, stored)
+        self.assertEqual(agent.detail(1, task['id'])['researchAttempt'], attempt)
+        analyse.assert_not_called()
+        generate.assert_not_called()
 
     def test_generate_durable_draft_once_without_overwriting(self):
         task = self.listing_generation_fixture()

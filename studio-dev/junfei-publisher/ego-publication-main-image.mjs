@@ -33,11 +33,18 @@ export function mainImageBusinessProjection(source){
 export async function readMainImageRepairSource(page,input,publishId){
  await page.evaluate(()=>{
   if(window.__mainImageSchemaRead)throw Error('已有主图schema观察');
-  const open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send,targets=new WeakMap();window.__mainImageSchemaRead={open,send,meta:null};
+  const open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send,targets=new WeakMap();window.__mainImageSchemaRead={open,send,candidates:[]};
   XMLHttpRequest.prototype.open=function(method,url,...rest){const u=new URL(url,location.href);targets.set(this,String(method).toUpperCase()==='GET'&&u.origin==='https://app.junfeikuajing.com'&&u.pathname==='/api/amazon/category/get-product-type');return open.call(this,method,url,...rest);};
-  XMLHttpRequest.prototype.send=function(body){if(targets.get(this))this.addEventListener('loadend',()=>{try{const result=JSON.parse(this.responseText);if(this.status===200&&result.code===0)window.__mainImageSchemaRead.meta=result.data;}catch{}},{once:true});return send.call(this,body);};
+  XMLHttpRequest.prototype.send=function(body){if(targets.get(this))this.addEventListener('loadend',()=>{try{const result=JSON.parse(this.responseText);if(this.status===200&&result.code===0&&result.data)window.__mainImageSchemaRead?.candidates.push(result.data);}catch{}},{once:true});return send.call(this,body);};
  });
- try{const response=await readNativePublication(page,publishId);await page.waitForFunction(()=>window.__mainImageSchemaRead?.meta,undefined,{timeout:20000});return{response,meta:await page.evaluate(()=>window.__mainImageSchemaRead.meta)};}
+ try{
+  const response=await readNativePublication(page,publishId);
+  const wanted={country:input.destination.countryCode,locale:input.destination.languageTag,type:response?.data?.product_type_name};
+  if(!wanted.country||!wanted.locale||!wanted.type)throw Error('原刊登缺少实际类目或站点');
+  const matching=({country,locale,type})=>window.__mainImageSchemaRead?.candidates.find(meta=>meta.country_code===country&&meta.locale===locale&&meta.product_type_name===type);
+  await page.waitForFunction(matching,wanted,{timeout:20000});
+  return{response,meta:await page.evaluate(matching,wanted)};
+ }
  finally{await page.evaluate(()=>{const state=window.__mainImageSchemaRead;if(state){XMLHttpRequest.prototype.open=state.open;XMLHttpRequest.prototype.send=state.send;delete window.__mainImageSchemaRead;}});}
 }
 
@@ -113,6 +120,14 @@ export function patchMainImageSavePayload(body,plan){
  for(const key of parentKeys){
   if(['attributes','items','images'].includes(key))continue;
   const actual=key==='parent_sku'?source.sku:key==='variation'?{}:extraKeys.includes(key)?source.extra[key]:source[key];
+  if(key==='part_number'&&plan.preserveEmptyParentPartNumber===true&&actual===null&&
+     !Object.hasOwn(source.extra.attributes,'part_number')&&
+     (!Object.hasOwn(source.extra.attributes,'model_number')||
+      (source.extra.attributes.model_number?.length===1&&source.extra.attributes.model_number[0]?.value===source.sku))&&
+     typeof body[key]==='string'&&(/^KIMEETOL[A-Za-z0-9]{4,12}$/.test(body[key])||
+      (plan.preserveDerivedModelSku===true&&body[key]===source.sku))){
+   out[key]=null;continue;
+  }
   if(key==='market_id'?String(body[key])!==String(actual):!equal(text(body[key]),text(actual)))throw Error('保存预览父业务字段变化：'+key);
   out[key]=clone(actual);
  }

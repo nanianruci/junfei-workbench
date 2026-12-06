@@ -26,9 +26,11 @@ import erp_collection_inputs as collection_inputs
 import publication_inputs
 import publication_policy
 import publication_required_attributes as required_attributes
+import publication_skirt_attributes as skirt_attributes
 import publication_identifiers as identifiers
 import publication_media_episode as media_episode
 import publication_uk_media as uk_media
+import supplier_variants
 from publication_browser_result import current_browser_error
 
 ROOT = app_paths.DATA / 'publication-flow'
@@ -125,6 +127,7 @@ def source_receipt(user, pid, destination_id):
             or str(receipt.get('draftId')) != str(job.get('draftId'))):
         raise ValueError('美国草稿身份、快照或原回执不一致')
     collection.verified_result({}, receipt, source)
+    source,receipt=__import__('erp_draft_revisions').latest(job,source,receipt)
     return job, source, receipt
 
 
@@ -390,7 +393,8 @@ def public(job):
                     if not isinstance(observation, dict):
                         continue
                     result[station + 'PublicationObservation'] = {field: copy.deepcopy(observation[field]) for field in
-                        ('publishId', 'status', 'failed', 'verification', 'observedAt', 'count', 'childCount') if field in observation}
+                        ('publishId', 'status', 'failed', 'verification', 'observedAt', 'count', 'childCount',
+                         'allChildrenOnline') if field in observation}
                     if observation.get('failed') is True or observation.get('verification') == 'failed':
                         current_failures.append(station)
                         if station == 'us':
@@ -500,12 +504,16 @@ def list_jobs(user, pid=''):
 
 def view(user, workspace, pid):
     product = collection.product_for(workspace, pid)
+    jobs = list_jobs(user, pid)
+    supplier_check = supplier_variants.production_readiness(product)
     targets = []
     for destination in collection.destinations(user):
         if destination.get('marketplace') != 'US':
             continue
         pair = next((p for p in pairs(user) if p['sourceDestinationId'] == destination['id']), {})
         missing = []
+        if not any(job['destinationId'] == destination['id'] for job in jobs):
+            missing.extend(supplier_check['issues'])
         try:
             job, source, _ = source_receipt(user, pid, destination['id'])
         except ValueError as error:
@@ -519,7 +527,7 @@ def view(user, workspace, pid):
             missing.append(str(error))
         targets.append({'id': destination['id'], 'store': destination['store'], 'target': pair,
                         'sourceReady': bool(job), 'ready': not missing, 'missing': missing})
-    return {'targets': targets, 'jobs': list_jobs(user, pid), 'policy': publication_policy.default_followup('US'),
+    return {'targets': targets, 'jobs': jobs, 'policy': publication_policy.default_followup('US'),
             'commerce': copy.deepcopy(product.get('erpDelivery', {}).get('UK', {})),
             'skuCount': len(collection.eligible_variant_rows(product))}
 
@@ -564,6 +572,7 @@ def start(user, workspace, data):
                            (user, product['id'], ds[0]['id'])).fetchone()
         if prior:
             return {**public(json.loads(prior[0])), 'reused': True}
+        supplier_variants.require_production_readiness(product)
         pair = next((p for p in pairs(user) if p['sourceDestinationId'] == ds[0]['id']), {})
         source_job, source, receipt = source_receipt(user, product['id'], ds[0]['id'])
         with tempfile.TemporaryDirectory(prefix='junfei-publication-check-') as tmp:
@@ -590,7 +599,10 @@ def start(user, workspace, data):
         frozen['runtime'] = {'pythonExecutable': sys.executable}
         frozen['jobId'] = job['id']
         # This exists before a worker is launched; it is never regenerated on resume.
-        write_json(ROOT / job['id'] / 'input.json', {'input': frozen, 'connection': ds[0]})
+        connection=copy.deepcopy(ds[0])
+        if receipt.get('sourceType')=='verified-existing-native-draft-revision-v1':
+            for key in ('browserBinding','page'):connection[key]=receipt['resolvedDestination'][key]
+        write_json(ROOT / job['id'] / 'input.json', {'input': frozen, 'connection': connection})
         db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)',
                    (job['id'], user, product['id'], ds[0]['id'], job['status'], json.dumps(job, ensure_ascii=False)))
         ACTIVE.add(job['id'])
@@ -632,14 +644,18 @@ def _append_us_pants_rise(job, folder, packet, evidence):
 
 
 def _append_uk_sweatshirt_weave(user, job, folder, packet, evidence):
+    if isinstance(evidence,dict)and evidence.get('source')=='supplier_not_specified':
+        return __import__('publication_unspecified_sweatshirt_weave').append(user,job,folder,packet,evidence,write_json)
     receipt = json.loads((folder / 'receipt.json').read_text(encoding='utf-8'))
     original = packet['input']
     prepared = receipt.get('ukPrepare') or {}
     schema = prepared.get('schemaObservation') or {}
     instructions = {'Knit': '针织（Knit）', 'Woven': '梭织（Woven）'}
-    if (not isinstance(evidence, dict) or set(evidence) != {'value', 'source', 'instruction', 'productId', 'sourceUrl'}
+    fields = {'value', 'source', 'instruction', 'productId', 'sourceUrl'}
+    configured = isinstance(evidence, dict) and evidence.get('source') == 'user_configured_defaults'
+    if (not isinstance(evidence, dict) or set(evidence) != (fields | {'supplierVerified', 'scope', 'configuredAt', 'schemaHash'} if configured else fields)
             or not isinstance(evidence['value'], str) or evidence['value'] not in instructions
-            or evidence['source'] != 'user_confirmation' or evidence['instruction'] != instructions[evidence['value']]
+            or (not configured and (evidence['source'] != 'user_confirmation' or evidence['instruction'] != instructions[evidence['value']]))
             or evidence['productId'] != job['productId']
             or not isinstance(evidence['sourceUrl'], str) or not re.fullmatch(r'https://detail\.1688\.com/offer/\d+\.html', evidence['sourceUrl'])
             or evidence['sourceUrl'] != original.get('goods', {}).get('sourceUrl')
@@ -651,6 +667,22 @@ def _append_uk_sweatshirt_weave(user, job, folder, packet, evidence):
             or 'weave_type' not in (receipt.get('error') or '')
             or any(prepared.get(key) for key in ('saveIntendedAt', 'requestSent', 'submitted'))):
         raise ValueError('须在原英国卫衣保存前核对同货源的明确织法确认')
+    if configured:
+        with closing(sqlite3.connect(app_paths.DATA / 'studio.sqlite3')) as db:
+            row = db.execute('SELECT body FROM workspace WHERE id=1').fetchone()
+        product = collection.product_for(json.loads(row[0]) if row else {}, job['productId'])
+        content = schema.get('schema_content') or {}
+        content = json.loads(content) if isinstance(content, str) else content
+        weave = content.get('properties', {}).get('weave_type', {}).get('items', {}).get('properties', {}).get('value', {})
+        if (evidence != product.get('publicationAttributeDefaults', {}).get('ukSweatshirtWeave')
+                or evidence['supplierVerified'] is not False or evidence['scope'] != 'missing_catalogue_attribute_only'
+                or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(evidence['configuredAt'])) or not evidence['instruction'].strip()
+                or evidence['schemaHash'] != schema.get('hash') or evidence['value'] not in weave.get('examples', [])
+                or not any(branch.get('type') == 'string' and not branch.get('enum') for branch in weave.get('anyOf', []))
+                or original.get('publicationFacts', {}).get('weaveTypeEvidence')
+                or original.get('usPreparation', {}).get('sweatshirtFacts', {}).get('source') not in
+                   ('bound_supplier_sweatshirt_observation', 'bound_supplier_quarter_zip_sweatshirt')):
+            raise ValueError('经营默认须绑定原卫衣、无供货织法及真实英国类目示例')
     amended = copy.deepcopy(packet)
     preparation = amended['input'].setdefault('ukPreparation', {})
     prior = preparation.get('sweatshirtWeave')
@@ -717,12 +749,21 @@ def _append_us_sleeve_type(user, job, folder, packet, evidence):
 
 
 def resume(user, data):
+    if isinstance(data,dict)and 'usPonchoOutfitFacts'in data:
+        if set(data)!={'id','confirmed','usPonchoOutfitFacts'}or data['confirmed']is not True or data['usPonchoOutfitFacts']is not True:
+            raise ValueError('斗篷两件套属性须单独沿原任务补充')
     if isinstance(data, dict) and 'ukCoatWeave' in data:
         if set(data) != {'id', 'confirmed', 'ukCoatWeave'} or data['confirmed'] is not True:
             raise ValueError('英国外套经营默认须单独沿原任务补充')
     if isinstance(data, dict) and 'usCoatFacts' in data:
         if set(data) != {'id', 'confirmed', 'usCoatFacts'} or data['usCoatFacts'] is not True or data['confirmed'] is not True:
             raise ValueError('外套同货源属性须单独沿原任务补充')
+    if isinstance(data, dict) and 'usSweatshirtFacts' in data:
+        if set(data) != {'id', 'confirmed', 'usSweatshirtFacts'} or data['usSweatshirtFacts'] is not True or data['confirmed'] is not True:
+            raise ValueError('卫衣同货源属性须单独沿原任务补充')
+    if isinstance(data, dict) and 'usShirtFacts' in data:
+        if set(data) != {'id', 'confirmed', 'usShirtFacts'} or data['usShirtFacts'] is not True or data['confirmed'] is not True:
+            raise ValueError('露肩上衣同货源属性须单独沿原任务补充')
     if isinstance(data, dict) and 'usSkirtFacts' in data:
         if set(data) != {'id', 'confirmed', 'usSkirtFacts'} or data['usSkirtFacts'] is not True or data['confirmed'] is not True:
             raise ValueError('短裙供货属性修订须单独提交')
@@ -738,7 +779,7 @@ def resume(user, data):
     if isinstance(data, dict) and 'ukSweatshirtWeave' in data:
         if set(data) != {'id', 'confirmed', 'ukSweatshirtWeave'} or data['confirmed'] is not True:
             raise ValueError('英国卫衣织法修订须单独确认')
-    if not isinstance(data, dict) or set(data) - {'id', 'confirmed', 'ukCoatWeave', 'usCoatFacts', 'usSkirtFacts', 'usSleeveType', 'usPantsRise', 'ukPantsWeave', 'ukSweatshirtWeave', 'ukCategoryPath', 'categoryEvidence', 'ukShippingTemplate', 'shippingEvidence', 'ukWaterResistanceLevel', 'waterResistanceEvidence', 'retryMediaFailures', 'observeOnly', 'repairMainImage', 'retryMainImageSave', 'repairRequiredAttributes', 'requiredAttributeRepair', 'retryMediaEpisode', 'mediaEpisodeEvidence', 'resumeRequiredAttributesPreclick', 'resumeRequiredAttributesRetryPreflight', 'repairIdentifiers', 'identifierEvidence', 'retryUkMediaFailures', 'ukMediaEvidence'} or data.get('confirmed') is not True:
+    if not isinstance(data, dict) or set(data) - {'id', 'confirmed', 'usPonchoOutfitFacts', 'ukCoatWeave', 'usCoatFacts', 'usSweatshirtFacts', 'usShirtFacts', 'usSkirtFacts', 'usSleeveType', 'usPantsRise', 'ukPantsWeave', 'ukSweatshirtWeave', 'ukCategoryPath', 'categoryEvidence', 'ukShippingTemplate', 'shippingEvidence', 'ukWaterResistanceLevel', 'waterResistanceEvidence', 'retryMediaFailures', 'observeOnly', 'repairMainImage', 'retryMainImageSave', 'repairRequiredAttributes', 'requiredAttributeRepair', 'repairSkirtAttributes', 'skirtAttributeEvidence', 'retryMediaEpisode', 'mediaEpisodeEvidence', 'resumeRequiredAttributesPreclick', 'resumeRequiredAttributesRetryPreflight', 'repairIdentifiers', 'identifierEvidence', 'retryUkMediaFailures', 'ukMediaEvidence'} or data.get('confirmed') is not True:
         raise ValueError('请确认从原发布回执继续核对')
     if ('retryUkMediaFailures' in data or 'ukMediaEvidence' in data) and (
             data.get('retryUkMediaFailures') is not True or not isinstance(data.get('ukMediaEvidence'), dict)
@@ -748,6 +789,10 @@ def resume(user, data):
             data.get('retryMediaEpisode') is not True or not isinstance(data.get('mediaEpisodeEvidence'),dict)
             or set(data)!={'id','confirmed','retryMediaEpisode','mediaEpisodeEvidence'}):
         raise ValueError('独立媒体episode须明确单独提交两份原任务证据，不能与其它恢复或修订合并')
+    if ('repairSkirtAttributes' in data or 'skirtAttributeEvidence' in data) and (
+            data.get('repairSkirtAttributes') is not True or not isinstance(data.get('skirtAttributeEvidence'), dict)
+            or set(data) != {'id', 'confirmed', 'repairSkirtAttributes', 'skirtAttributeEvidence'}):
+        raise ValueError('美国裙装属性修复须单独提交已确认成分与原始证据')
     if ('repairRequiredAttributes' in data or 'requiredAttributeRepair' in data) and (
             data.get('repairRequiredAttributes') is not True or not isinstance(data.get('requiredAttributeRepair'), dict)
             or set(data) != {'id', 'confirmed', 'repairRequiredAttributes', 'requiredAttributeRepair'}):
@@ -787,17 +832,57 @@ def resume(user, data):
         folder = ROOT / job['id']
         continuation_packet = json.loads((folder / 'input.json').read_text(encoding='utf-8'))
         continuation_source = continuation_packet['input']
+        if data.get('repairSkirtAttributes'):
+            receipt = json.loads((folder / 'receipt.json').read_text(encoding='utf-8'))
+            prior = continuation_source.get('publicationSkirtAttributeRepair')
+            if prior:
+                skirt_attributes.validate_frozen(job, receipt, continuation_source)
+                if data['skirtAttributeEvidence'] != {k: prior[k] for k in ('sourceFingerprint', 'schemaHash', 'composition', 'batteriesRequired', 'batteryEvidence')}:
+                    raise ValueError('原裙装修复范围不能替换或重新授权')
+            else:
+                scope = skirt_attributes.freeze_scope(job, receipt, continuation_source, data['skirtAttributeEvidence'])
+                amendment = {**scope, 'id': uuid.uuid4().hex, 'scope': 'repair_original_us_skirt_fabric_battery', 'authorizedAt': time.time()}
+                amended = copy.deepcopy(continuation_packet)
+                amended['input']['publicationSkirtAttributeRepair'] = amendment
+                write_json(folder / 'amendments' / (amendment['id'] + '.json'), {'kind': amendment['scope'], 'authorization': amendment, 'previousInput': continuation_packet})
+                write_json(folder / 'input.json', amended)
+                job.setdefault('amendments', []).append({'id': amendment['id'], 'kind': amendment['scope'], 'publishId': amendment['publishId']})
+            job.pop('observationOnly', None)
+            job['skirtAttributeRepairOnly'] = True
+            job.setdefault('history', []).append({'error': job.pop('error', None), 'resumedAt': time.time()})
+            job.update(status='queued', phase='核对原美国裙装真实成分及电池声明', runOwner=RUNTIME, ownerPid=os.getpid())
+            persist(job); ACTIVE.add(job['id'])
+            threading.Thread(target=execute, args=(job,), daemon=True).start()
+            return public(job)
+        if continuation_source.get('publicationSkirtAttributeRepair'):
+            receipt = json.loads((folder / 'receipt.json').read_text(encoding='utf-8'))
+            skirt_attributes.validate_frozen(job, receipt, continuation_source)
+            journal = receipt.get('usPublish', {}).get('skirtAttributeRepair', {})
+            if not journal.get('saveVerified') or not journal.get('retry', {}).get('requestAccepted'):
+                raise ValueError('原裙装修复未明确完成，请沿独立属性修复检查点对账')
+            job.pop('skirtAttributeRepairOnly', None)
+
         if 'ukCoatWeave' in data:
             import publication_coat_facts
             publication_coat_facts.append_uk_weave(user, job, folder, continuation_packet, data['ukCoatWeave'], write_json)
-        if data.get('usCoatFacts'):
+        if data.get('usCoatFacts') or data.get('usSweatshirtFacts') or data.get('usShirtFacts') or data.get('usPonchoOutfitFacts'):
             if app_paths.WORKER_USER and app_paths.WORKER_USER != user:
-                raise ValueError('外套供货资料账号不符')
+                raise ValueError('产品供货资料账号不符')
             with closing(sqlite3.connect(app_paths.DATA / 'studio.sqlite3')) as db:
                 row = db.execute('SELECT body FROM workspace WHERE id=1').fetchone()
             product = collection.product_for(json.loads(row[0]) if row else {}, job['productId'])
-            import publication_coat_facts
-            publication_coat_facts.append(user, job, folder, continuation_packet, product, write_json)
+            if data.get('usPonchoOutfitFacts'):
+                import publication_poncho_outfit_facts
+                publication_poncho_outfit_facts.append(user,job,folder,continuation_packet,product,write_json)
+            elif data.get('usShirtFacts'):
+                import publication_shirt_facts
+                publication_shirt_facts.append(user, job, folder, continuation_packet, product, write_json)
+            elif data.get('usSweatshirtFacts'):
+                import publication_sweatshirt_facts
+                publication_sweatshirt_facts.append(user, job, folder, continuation_packet, product, write_json)
+            else:
+                import publication_coat_facts
+                publication_coat_facts.append(user, job, folder, continuation_packet, product, write_json)
         if data.get('usSkirtFacts'):
             if app_paths.WORKER_USER and app_paths.WORKER_USER != user:
                 raise ValueError('短裙供货资料账号不符')
@@ -1297,6 +1382,14 @@ def execute(job):
                 record=run_browser(job,connection,'us_media_episode')
                 job.update(status='needs_reconciliation',phase='原美国媒体episode已核对；待核对两站最新回执',
                            usPublishId=record.get('usPublish',{}).get('publishId'))
+                return
+            if job.get('skirtAttributeRepairOnly'):
+                skirt_attributes.validate_frozen(job, record, source)
+                job['phase'] = '核对美国登录并修复原裙装属性'
+                persist(job)
+                login(job, connection, 'US')
+                record = run_browser(job, connection, 'us_skirt_attributes')
+                job.update(status='needs_reconciliation', phase='原美国裙装属性已核对，待接续英国原草稿', usPublishId=record.get('usPublish', {}).get('publishId'))
                 return
             if job.get('requiredAttributeRepairOnly') and not job.get('observationOnly'):
                 required_attributes.validate_frozen(job, record, source)

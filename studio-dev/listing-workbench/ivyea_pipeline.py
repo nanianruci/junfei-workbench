@@ -415,6 +415,14 @@ def compile_project(project,index):
     style=core._normalise_set_style(plan.get('style',{}),profile)
     image['photo_led_typography']=project.get('galleryDirection')=='apparel_v2_no_filler' or (project.get('engine') or {}).get('version',0)>=3
     prompt=core._compile_render_prompt(image,style,profile,plan,project.get('deliverable','gallery'))
+    if project.get('aplusSettings'):
+        import aplus_templates
+        canvas=aplus_templates.canvas_for(project,index)
+        prompt+=(f'\n[A+ DELIVERY] Final visible canvas: {canvas}. Reflow the official layout to fit this canvas. '
+                 'Preserve the layout hierarchy, product proportions and intended focal point. Reposition dense '
+                 'columns when needed so all copy remains legible and inside the final crop. '
+                 'Keep the product, required text and detail inside a conservative safe area. '
+                 'Neutral image carriers are input padding only. Fill the output edge to edge.[/A+ DELIVERY]')
     if image['scene_direction']:
         prompt=prompt.replace('[/PRODUCT PRESENCE]', '[/PRODUCT PRESENCE]\n'
                               'The required scene direction in SHOT DESIGN governs pose, angle, framing and composition. '
@@ -483,6 +491,9 @@ def plan_project(data,product,listing,progress=None):
         raise ValueError('请提供 1–4 张同款参考图')
     count=data.get('count',7);kind=data.get('deliverable','gallery')
     if type(count) is not int or count not in range(4,9) or kind not in ('gallery','aplus'):raise ValueError('不支持的套图类型或张数')
+    import aplus_templates
+    aplus=aplus_templates.settings(data.get('aplusSettings',{}),count) if kind=='aplus' else None
+    aplus_canvas=aplus_templates.FORMATS[aplus['format']][1] if aplus else ''
     if progress:progress('white','校验白底商品图与本款 ASIN 主图',.08)
     if automatic:
         selected = select_automatic_product_truth(refs, visual.encode_reference, asin_truth)
@@ -496,6 +507,8 @@ def plan_project(data,product,listing,progress=None):
     skill=creative_skills.select(product)
     apparel_gallery=kind=='gallery' and skill['category']=='apparel'
     apparel_aplus=kind=='aplus' and skill['category']=='apparel'
+    if apparel_aplus and len(aplus['layoutTemplateIds'])>=count:
+        raise ValueError('服装 A+ 最后一张用于尺码图，请少选一个版式或增加一张图位')
     chart=None
     if (apparel_gallery and count==7) or apparel_aplus:
         previous=visual.list_projects(product['id'])['projects']
@@ -516,7 +529,7 @@ def plan_project(data,product,listing,progress=None):
     if apparel_gallery:
         narrative=APPAREL_SEVEN_DIRECTION if count==7 else APPAREL_GALLERY_DIRECTION
     if kind=='aplus':
-        narrative=('Build one brand story across a 1464x600 brand banner, primary benefit, usage or education, '
+        narrative=(f'Build one brand story across a {aplus_canvas} brand banner, primary benefit, usage or education, '
                    'an evidenced detail or comparison, and a trust close. Use one distinct buyer question per module. '
                    'Benefit or trust modules may show only the outcome when the product is unnecessary. '
                    'Do not include a white gallery main image.')
@@ -533,8 +546,9 @@ def plan_project(data,product,listing,progress=None):
     if progress and kind=='gallery':progress('templates','分析竞品套图的版式',.32)
     import official_image_templates as official_library
     official_count=count-(1 if kind=='gallery' else 0)-(1 if (apparel_gallery and count==7) or apparel_aplus else 0)
-    official_records=official_library.assignments(product,max(1,official_count),kind,
-        data.get('layoutTemplateIds') or data.get('officialTemplateIds'))
+    requested=(aplus['layoutTemplateIds'] if aplus and aplus['layoutTemplateIds'] else
+               data.get('layoutTemplateIds') or data.get('officialTemplateIds'))
+    official_records=official_library.assignments(product,max(1,official_count),kind,requested)
     templates=[{**r,'index':i,'layout':'official','shot_type':'official'} for i,r in enumerate(official_records)]
     layout_note='Original public template artwork and verbatim prompts, bound by immutable template ID'
     planning_images=[reference_images[0]]+[visual.encode_reference(r['url']) for r in official_records]
@@ -553,6 +567,8 @@ def plan_project(data,product,listing,progress=None):
         if kind=='gallery':
             prompt+=' Build one coherent AI master gallery in the exact selected color. Do not replace it with source-photo caption layouts or repetitive crops, or generate other colors.'
     prompt+='\nREFERENCE INDEX CONTRACT: source_reference_indices are zero-based integers: the first reference is 0, the second is 1. There are '+str(len(refs))+' references, so every selected index must satisfy 0 <= index < '+str(len(refs))+'. For a single reference use [0]. Never use one-based numbering in this field.'
+    if aplus:
+        prompt+=f'\nOUTPUT CANVAS: All modules use {aplus_canvas}. Reflow the reference design to this aspect ratio. The selected reference controls hierarchy and visual relationships. Keep type readable and avoid cutting cropped product parts or copy.'
     prompt+='\nSET VARIETY: Give each card a distinct visual concept and camera direction. For apparel vary the pose, framing or supported viewing angle across wearer shots. Do not repeat the hero pose as a background or inset on multiple cards. Let genuine detail close-ups fill the frame when the feature is clear. Only use angles and garment configurations supported by the actual references.'
     if kind=='gallery':
         prompt+='\nPlan each image on a native square canvas. Vary the type zone, hierarchy, subject scale, and use of negative space as the buyer question changes. Integrate any type into the photograph or designed surface rather than repeatedly attaching a headline panel. Keep the photograph or intentional background continuous to all four edges. A wide scene means a distant or wide-lens view within the square canvas. Do not propose letterboxing or pillarboxing.'
@@ -625,7 +641,7 @@ def plan_project(data,product,listing,progress=None):
             image['shot_type']={'white_main':'white_main','poster_hero':'hero_feature','detail_macro':'detail','human_context':'lifestyle','scenario_mosaic':'lifestyle','spec_grid':'specs','trust_close':'trust','in_box_flatlay':'in_box','split_compare':'comparison','result_showcase':'hero_feature'}[image['layout']]
         image.update(slot=str(i),text_on_image=not main and any(
             image.get(key) for key in ('headline','subline','eyebrow','big_number','callout','supporting_text','proof')
-        ),size='1464x600' if kind=='aplus' else '1600x1600',product_source_url=refs[0],versions=[])
+        ),size=aplus_canvas if aplus else '1600x1600',product_source_url=refs[0],versions=[])
         if (apparel_gallery and count==7 and i==6) or (apparel_aplus and i==count-1):
             image.update(role='尺码图',shot_type='specs',layout='spec_grid',product_presence='supporting',
                          size_chart=True,text_on_image=True,headline='Size & Fit' if apparel_aplus else 'Size Guide',big_number='',proof='',
@@ -660,6 +676,8 @@ def plan_project(data,product,listing,progress=None):
     planner=visual.provider.settings_public()
     project={'id':uuid.uuid4().hex,'productId':product['id'],'references':refs,'brief':brief,'created':time.time(),'plan':plan,'uiPlan':native,'confirmed':False,'deliverable':kind,'language':native['language'],'creativeSkills':skill,'analysis':{'sourceAssessment':profile.get('source_assessment',{}),'identityModel':vision.rsplit('/',1)[-1],'storyboardModel':planner['model'],'referenceCount':len(refs),'paidRenderingStarted':False},'engine':{'name':'IvyeaOps source migration','version':4,'vision':vision,'planner':planner['provider'],'renderer':'official original artwork and prompt compiler v4'}}
     project['productionMode']=production_mode
+    if aplus:
+        project['aplusSettings']=aplus
     if apparel_gallery and count==7:project['galleryImagePolicy']='seven-shared-size-v1'
     if apparel_orchestration:
         project['apparelOrchestration']=apparel_orchestration

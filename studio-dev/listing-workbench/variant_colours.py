@@ -41,11 +41,12 @@ def catalog(product, *, include_excluded=False):
         return groups
     amazon = product['sourceImport']['amazon']
     eligible = amazon.get('listingEligibleVariants')
-    eligible_asins = {row['asin'] for row in eligible if isinstance(row, dict) and isinstance(row.get('asin'), str)} \
+    eligible_asins = {row['asin'] for row in eligible if isinstance(row, dict) and isinstance(row.get('asin'), str) and row['asin']} \
         if isinstance(eligible, list) else None
+    eligible_skus = {row['sku'] for row in eligible if isinstance(row,dict) and isinstance(row.get('sku'),str) and row['sku']} if isinstance(eligible,list) else set()
     children = [{**row, 'color_name':row.get('color_name') or row.get('color'),
                  'size_name':row.get('size_name') or row.get('size')} for row in children
-                if isinstance(row, dict) and (include_excluded or eligible_asins is None or row.get('asin') in eligible_asins)]
+                if isinstance(row, dict) and (include_excluded or eligible_asins is None or row.get('sku') in eligible_skus or row.get('asin') in eligible_asins)]
     bindings = product.get('assetColorBindings') or {}
     for row in children:
         if not isinstance(row, dict):

@@ -8,7 +8,7 @@ import GeneratedColourVariant from "./GeneratedColourVariant";
 import SourceColourPicker, {type SourceColourAssociation} from './SourceColourPicker';
 import { runImageTool, runAutomaticColour } from './ImageTools';
 
-type Result = { image: string; raw: string; rawModelOutput?: string; index: number; templateExecution?: { templateId: string; artworkReferenceSubmitted: boolean; completeOriginalPromptSubmitted: boolean; mode: string }; shot?: { apparelKind?: string }; prompt?: string; references?: string[]; stats?: { branch?: string; renderer?: string; passes?: number; outsideChangedPixels: number }; review?: { blocking?: boolean; issues?: string[]; warnings?: string[] } };
+type Result = { productionMethod?: string; image: string; raw: string; rawModelOutput?: string; index: number; templateExecution?: { templateId: string; artworkReferenceSubmitted: boolean; completeOriginalPromptSubmitted: boolean; mode: string }; shot?: { apparelKind?: string }; prompt?: string; references?: string[]; stats?: { branch?: string; renderer?: string; passes?: number; outsideChangedPixels: number }; review?: { blocking?: boolean; issues?: string[]; warnings?: string[] } };
 type Task = { id: string; status: string; productName: string; error?: string; request: { mode: string; brief: string; references: string[]; sourceVariant?: {color:string}; generatedColourVariant?: { targetColour: string; template?: { id:string;url:string;prompt:string } } }; results: Result[]; lifestyleSetReview?: { blocking: boolean; issues: string[]; warnings: string[] } };
 const STATUS: Record<string, string> = { queued: "排队中", planning: "分析与编排", processing: "选区换色", submitting: "正在提交", generating: "生成中", reviewing: "检查成图", completed: "已检查并保存", needs_revision: "未通过检查", failed: "处理未完成", submission_unknown: "提交待核对", interrupted: "原任务待接续核对" };
 const DONE = new Set(["completed", "needs_revision", "failed", "submission_unknown", "interrupted"]);
@@ -143,7 +143,7 @@ export default function ImageEngine({ productId }: { productId: string }) {
           autoMask: mode === "colour" ? false : autoMask, colourRenderer: mode === "colour" ? "official-glsl" : undefined, renderedImage, shaderReceipt,
           preserveSourcePixels: mode !== "colour" ? preserveSourcePixels : undefined,
           neutralBackground: mode !== "colour" ? neutralBackground : undefined,
-          apparelSuite: mode === "suite" && apparelConfig ? { ...apparelConfig, shotOrder: apparelShotOrder(apparelConfig.counts), artDirection: preserveSourcePixels ? "legacy-v1" : "template-led-v1" } : undefined,
+          apparelSuite: mode === "suite" && apparelConfig ? { ...apparelConfig, shotOrder: apparelShotOrder(apparelConfig.counts), artDirection: preserveSourcePixels ? "legacy-v1" : "template-led-v1", sourceDetailPolicy: preserveSourcePixels ? undefined : "source-grounded-details-v1" } : undefined,
           needOptimize: mode === "repair" ? needOptimize : undefined,
           repairObjects: mode === "repair" ? repairObjects || [{ type: "text", text: brief }] : undefined,
           layoutTemplateIds: mode === "suite" && !apparelConfig && layoutIds.length ? layoutIds : undefined,
@@ -164,7 +164,7 @@ export default function ImageEngine({ productId }: { productId: string }) {
   const refreshHistory=()=>{void api(`/api/image-engine/tasks?productId=${encodeURIComponent(productId)}`).then(r=>setTasks(r.tasks)).catch(e=>setError(e.message))};
   return <section className="image-engine">
     <h3>制作与结果</h3>
-    <p>使用当前账号的 Codex Tools。原模板、真实商品依据、原始输出与检查记录随任务保存。</p>
+    <p>白底主图默认保留真实原片商品像素，自动取景并独立检查；原片清晰度、姿态和可见造型会保留。细节与种草沿实际原模板，尺码按真实数据排版。原图、输出与检查记录随任务保存。</p>
     <div className="ie-modes" role="group" aria-label="图片创作类型">
       {[["suite", "首色套图"], ["variant", "颜色变体"], ["repair", "智能修图"]].map(([v,title])=><button key={v} aria-pressed={mode===v} disabled={busy||pending||variantBusy} className={mode===v?"selected":""} onClick={()=>changeMode(v)}>{title}</button>)}
     </div>
@@ -207,7 +207,7 @@ export default function ImageEngine({ productId }: { productId: string }) {
           <details className="ie-advanced"><summary>高级 · 保留原片姿态</summary><label className="ie-check"><input type="checkbox" checked={preserveSourcePixels} disabled={busy || pending} onChange={e => setPreserveSourcePixels(e.target.checked)} />锁定原片商品与细节</label>
           {preserveSourcePixels && <p>按官方原版式制作背景与排版，商品及细节使用原片图层；保留原拍摄姿态。</p>}
           {preserveSourcePixels && <label className="ie-check"><input type="checkbox" checked={neutralBackground} onChange={e => setNeutralBackground(e.target.checked)} />中和背景偏暖，商品使用原片颜色</label>}
-          </details><p>{apparelConfig ? "图种编排 → 细节与种草原模板 → Codex Tools 生图 → 逐图及整套检查。" : "原模板图文创作 → Codex Tools 生图 → 对照检查。"}</p>
+          </details><p>{apparelConfig ? "图种编排 → 主图原片保真 → 细节与种草原模板 → 逐图及整套检查。" : "原模板图文创作 → Codex Tools 生图 → 对照检查。"}</p>
         </>}
         {mode === "repair" && !repairTemplateId && <label>修图任务<select value={editTask} onChange={e => setEditTask(e.target.value)}>
           <option value="background">换背景</option><option value="cleanup">清理干扰物</option><option value="relight">光影调整</option><option value="detail">细节与清晰度</option><option value="free">按要求编辑</option>
@@ -257,6 +257,7 @@ export default function ImageEngine({ productId }: { productId: string }) {
       <div className="ie-results">{task.results.map(r => <figure key={r.index}>
         <a href={r.image} target="_blank" rel="noreferrer"><img src={r.image} alt={`候选成图 ${r.index + 1}`} loading="lazy" /></a>
         <figcaption><a href={r.image} download>保存成图</a><a href={r.rawModelOutput || r.raw} target="_blank" rel="noreferrer">查看原始输出</a></figcaption>
+        {r.productionMethod === "verified-source-pixel-main-v1" && <small>真实原片保真主图 · 自动取景等比放大 · 未重绘商品</small>}
         {r.templateExecution && <small>{r.templateExecution.artworkReferenceSubmitted && r.templateExecution.completeOriginalPromptSubmitted ? "原模板配图与原文已用于生图" : "原片图层版式合成"} · <a href={"/api/image-templates/image?kind=layout&id=" + r.templateExecution.templateId} target="_blank" rel="noreferrer">查看对应原模板</a></small>}
         {task.request.generatedColourVariant&&<small>颜色变体 · {task.request.generatedColourVariant.targetColour}{task.request.generatedColourVariant.template&&r.references?.includes(task.request.generatedColourVariant.template.url)&&r.prompt?.includes(task.request.generatedColourVariant.template.prompt)?' · 原模板配图与完整原文已用于生成':''}</small>}
         {!r.templateExecution && r.shot?.apparelKind === "ins" && <small>独立种草摄影</small>}

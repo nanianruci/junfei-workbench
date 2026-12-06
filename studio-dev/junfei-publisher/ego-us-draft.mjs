@@ -5,9 +5,26 @@ import {readPersistedDraft,verifyPersistedDraft,assertMainImageLocatorSchema} fr
 import {saveDraft} from './ego-draft-save.mjs';
 import {validateSchemaAttributes} from './ego-schema-validator.mjs';
 import {coatProductAttributes} from './ego-coat-attributes.mjs';
+import {compileKnitCardiganAttributes} from './ego-knit-cardigan-attributes.mjs';
+import {compileBoundSkirtCatalogueAttributes} from './ego-skirt-catalogue-attributes.mjs';
+import {quarterZipSweatshirtAttributes} from './ego-quarter-zip-sweatshirt.mjs';
+import {womensHalfZipAttributes} from './ego-womens-half-zip.mjs';
+import {ponchoOutfitAttributes} from './ego-poncho-outfit-attributes.mjs';
+import {boundWomensPolyesterPullover} from './ego-bound-womens-polyester-pullover.mjs';
 
 const clone=v=>structuredClone(v);
 const schemaOf=meta=>typeof meta.schema_content==='string'?JSON.parse(meta.schema_content):meta.schema_content;
+function bindGenericSizeSchema(prepared,meta){
+ if(!meta)return;
+ const d=prepared.destination,schema=schemaOf(meta),[field,,leaf]=d.variationFields.size.split('.');
+ const item=schema.properties?.[field]?.items,definitions=item?.properties;
+ if(!definitions?.language_tag)return;
+ d.sizeAttributes??={};d.sizeAttributes.language_tag=d.languageTag;
+ if(d.sizeAttributeSchema)return;
+ if(field!=='size'||leaf!=='value'||d.schemaHash!==meta.hash||!definitions.marketplace_id)throw Error('普通尺码schema身份不匹配');
+ d.sizeAttributeSchema={field,countryCode:meta.country_code,schemaHash:meta.hash,required:[...(item.required||[])],
+  properties:{value:{type:'string',enum:[...new Set(Object.values(d.sizeValues))]},language_tag:{type:'string',enum:[d.languageTag]},marketplace_id:{type:'string',enum:[d.marketplaceId]}}};
+}
 export function assertUsPreparedIdentity(input,p){
  const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  for(const key of ['accountId','productId','sha256','jobId','store','marketplace','mode','masterColor','handlingDays'])if(!eq(input[key],p?.[key]))throw Error('美国完善回执原身份不符 '+key);
@@ -24,6 +41,7 @@ export function makeUsPreparedInput(input,meta,brand){
  assertMainImageLocatorSchema(meta,d.marketplaceId);
  const prepared={...clone(input),goods:{...clone(input.goods),brand},destination:{...clone(d),...schemaVariation(meta,input.goodsItems),requireMainImageLocator:true}};
  const sizeKey=prepared.destination.variationFields.size.split('.')[0],definition=schema.properties[sizeKey]?.items?.properties;
+ bindGenericSizeSchema(prepared,meta);
  if(input.publicationFacts?.specialSizeType==='Standard')for(const key of ['body_type','height_type']){
   const p=definition?.[key];if(!p)continue;
   const standardMeaning=/no special/i.test(p.description||'')||(key==='body_type'&&/select\s+["']?regular["']?\s+for\s+standard sizing/i.test(p.description||''));
@@ -34,18 +52,49 @@ export function makeUsPreparedInput(input,meta,brand){
  return prepared;
 }
 
+export function frozenFabricDescription(description){
+ const lines=String(description).replace(/<br\s*\/?\s*>/gi,'\n').replace(/\r\n/g,'\n').split('\n');
+ const one=labels=>{
+  const rows=lines.filter(x=>labels.test(x));
+  if(rows.length>1)throw Error('冻结商品描述含多个材质声明，请核对原文');
+  if(!rows.length)return '';
+  const value=rows[0].slice(rows[0].indexOf(':')+1).trim();
+  if(!value)throw Error('冻结商品描述的材质声明为空');
+  return value;
+ };
+ const material=one(/^\s*(?:Material|Materials|Fabric|Fabric type)\s*:/i);
+ if(material)return material;
+ const outer=one(/^\s*(?:Outer fabric|Outer material|Shell material)\s*:/i);
+ if(!outer)return '';
+ const lining=one(/^\s*(?:Lining|Lining material)\s*:/i);
+ return lining?'Outer: '+outer+'; lining: '+lining:outer;
+}
+
 export function usProductAttributes(input,meta){
  const schema=schemaOf(meta),d=input.destination,language=d.languageTag,market=d.marketplaceId;
  const localized=(key,value)=>{const p=schema.properties?.[key]?.items?.properties;if(!p?.value)throw Error('美国schema缺少商品属性 '+key);const v=p.value;if(v.enum&&!v.enum.includes(value))throw Error('商品属性不在美国实际枚举中 '+key);if(typeof value==='string'&&v.maxLength&&value.length>v.maxLength)throw Error('商品属性超长 '+key);return{value,...(p.language_tag?{language_tag:language}:{}),...(p.marketplace_id?{marketplace_id:market}:{})};};
- const description=input.goods.description.replace(/<br\s*\/?\s*>/gi,'\n').replace(/\r\n/g,'\n'),materials=description.split('\n').filter(x=>/^Material:/i.test(x));
- if(materials.length!==1||!materials[0].replace(/^Material:\s*/i,'').trim())throw Error('冻结商品描述缺少唯一材质事实，不能沿用ERP旧模板');
- const fabric=materials[0].replace(/^Material:\s*/i,'').trim();
+ const description=input.goods.description.replace(/<br\s*\/?\s*>/gi,'\n').replace(/\r\n/g,'\n'),material=frozenFabricDescription(description);
+ const sourceFabric=input.publicationFacts?.fabricTypeEvidence;
+ const verifiedFabric=sourceFabric?.source==='supplier_attribute'&&sourceFabric.sourceUrl===input.goods.sourceUrl&&
+  /^[a-f0-9]{64}$/.test(sourceFabric.rawEvidenceSha256||'')&&sourceFabric.rawValue==='涤纶（聚酯纤维）:100%'&&
+  sourceFabric.value==='100% Polyester'&&input.publicationFacts.fabricType===sourceFabric.value;
+ if(!material&&!verifiedFabric)throw Error('冻结商品描述或同款供应商证据缺少唯一材质事实，不能沿用ERP旧模板');
+ const fabric=material||sourceFabric.value;
  const facts=input.publicationFacts||{};
  if(!facts.careInstructions||!facts.modelName||!facts.itemCondition||!facts.specialSizeType)throw Error('本款护理、真实型号、商品状态或尺码分类资料不完整');
  const attrs={fabric_type:[localized('fabric_type',fabric)],country_of_origin:[localized('country_of_origin',facts.countryOfOrigin)],
   supplier_declared_has_product_identifier_exemption:[{value:true,marketplace_id:market}],
   fulfillment_availability:[{fulfillment_channel_code:'DEFAULT',lead_time_to_ship_max_days:Number(input.handlingDays)}]};
  for(const [key,value]of [['brand',input.goods.brand],['item_name',input.goods.title],['product_description',input.goods.description],['care_instructions',facts.careInstructions],['model_name',facts.modelName],['condition_type',facts.itemCondition],['special_size_type',facts.specialSizeType]])if(schema.properties?.[key])attrs[key]=[localized(key,value)];
+ // Only the newly frozen, explicit seller policy supplies model_number.
+ // Old publication inputs without this field keep their original behavior.
+ if(facts.modelNumber!==undefined){
+  const e=facts.modelNumberEvidence;
+  if(e?.source!=='user_configured_defaults'||e.assignment!=='seller_parent_sku'||e.scope!=='all_new_publication_jobs'||
+     e.supplierVerified!==false||e.productId!==input.productId||e.value!==input.goods.parentSku||facts.modelNumber!==input.goods.parentSku||facts.modelName!==input.goods.parentSku)
+   throw Error('型号编号须绑定本产品冻结的父SKU经营设置');
+  if(schema.properties?.model_number)attrs.model_number=[localized('model_number',facts.modelNumber)];
+ }
  if(facts.waterResistanceLevel!==undefined&&facts.waterResistanceLevel!==null&&facts.waterResistanceLevel!==''&&schema.properties?.water_resistance_level)attrs.water_resistance_level=[localized('water_resistance_level',facts.waterResistanceLevel)];
  if(schema.properties?.bullet_point)attrs.bullet_point=input.goods.bullets.map(value=>localized('bullet_point',value));
  if(facts.countryOfOrigin!=='US'&&schema.properties?.import_designation)attrs.import_designation=[localized('import_designation','Imported')];
@@ -60,13 +109,63 @@ export function usProductAttributes(input,meta){
    const choices=definition?.enum??definition?.anyOf?.flatMap(branch=>branch.enum??[])??[];
    return choices.length?choices.includes(value):definition?.type==='string';
   };
+  const coldShoulder=input.usPreparation?.shirtFacts;
+  if(coldShoulder&&coldShoulder.source!=='bound_supplier_mens_ribbed_tank'){
+   if(coldShoulder.source!=='bound_supplier_cold_shoulder_shirt'||coldShoulder.productId!==input.productId||
+      coldShoulder.sourceUrl!==input.goods.sourceUrl||coldShoulder.sourceUrl!==facts.supplierModelNumberEvidence?.sourceUrl||
+      coldShoulder.supplierModel!==facts.supplierModelNumber||coldShoulder.schemaHash!==meta.hash||
+      !/^[a-f0-9]{64}$/.test(coldShoulder.archiveSha256||'')||!/^[a-f0-9]{64}$/.test(coldShoulder.photo?.sha256||'')||
+      neck!=='Standing mock neck'||line('Shoulders')!=='Open panels'||sleeves!=='Long, sheer gathered mesh'||line('Body')!=='Ribbed'||
+      coldShoulder.style!=='Cold Shoulder Ribbed Top with Sheer Mesh Sleeves'||coldShoulder.fit?.raw!=='宽松型'||coldShoulder.fit?.value!=='Relaxed'||
+      coldShoulder.neck?.value!=='Mock Neck'||coldShoulder.sleeve?.raw!=='长袖'||coldShoulder.sleeve?.type!=='Cold Shoulder Sleeve'||
+      coldShoulder.sleeve?.length!=='long_sleeve')throw Error('露肩网纱上衣事实与原供货、照片或美国schema不一致');
+   const p=schema.properties;
+   if(!permits(p?.fit_type?.items?.properties?.value,coldShoulder.fit.value)||
+      !permits(p?.neck?.items?.properties?.neck_style?.items?.properties?.value,coldShoulder.neck.value)||
+      !permits(p?.sleeve?.items?.properties?.type?.items?.properties?.value,coldShoulder.sleeve.type)||
+      !permits(p?.sleeve?.items?.properties?.length_description?.items?.properties?.value,coldShoulder.sleeve.length))
+    throw Error('美国原类目缺少露肩上衣的已核实实际枚举');
+   attrs.style=[localized('style',coldShoulder.style)];
+   attrs.fit_type=[localized('fit_type',coldShoulder.fit.value)];
+   attrs.neck=[{neck_style:[{value:coldShoulder.neck.value,language_tag:language}],marketplace_id:market}];
+   attrs.sleeve=[{type:[{value:coldShoulder.sleeve.type,language_tag:language}],
+    length_description:[{value:coldShoulder.sleeve.length}],marketplace_id:market}];
+  }
+  if(coldShoulder?.source==='bound_supplier_mens_ribbed_tank'){
+   const tank=coldShoulder;
+   if(tank.productId!==input.productId||tank.sourceUrl!==input.goods.sourceUrl||tank.schemaHash!==meta.hash||
+      tank.sourceUrl!==facts.supplierModelNumberEvidence?.sourceUrl||tank.supplierModel!==facts.supplierModelNumber||
+      !/^[a-f0-9]{64}$/.test(tank.archiveSha256||'')||!tank.observedAt||
+      style!=='Sleeveless with wide shoulder straps'||line('Texture')!=='Fine vertical ribs'||
+      neck!=='Round with a bound edge'||line('Intended wearer')!=='Adult men'||
+      tank.style!=='Ribbed Sleeveless Tank Top'||tank.fit?.raw!=='合体型'||tank.fit?.value!=='Fitted'||
+      tank.wearer?.department!=='Mens'||tank.wearer?.targetGender!=='male'||tank.wearer?.ageRange!=='Adult')
+    throw Error('男士背心目录事实与原货源、冻结款式或实际schema不一致');
+   for(const [key,value]of [['style',tank.style],['fit_type',tank.fit.value],['department','Mens'],['target_gender','male'],['age_range_description','Adult'],['shirt_form_type','tank_top']]){
+    if(!permits(schema.properties?.[key]?.items?.properties?.value,value))throw Error('实际schema未支持男士背心目录值 '+key);
+    attrs[key]=[localized(key,value)];
+   }
+   const parts=schema.properties;
+   if(!permits(parts.neck?.items?.properties?.neck_style?.items?.properties?.value,'Round Neck')||
+      !permits(parts.sleeve?.items?.properties?.type?.items?.properties?.value,'Sleeveless')||
+      !permits(parts.sleeve?.items?.properties?.length_description?.items?.properties?.value,'sleeveless'))
+    throw Error('实际schema未支持原男士背心圆领或无袖枚举');
+   attrs.neck=[{neck_style:[{value:'Round Neck',language_tag:language}],marketplace_id:market}];
+   attrs.sleeve=[{type:[{value:'Sleeveless',language_tag:language}],length_description:[{value:'sleeveless'}],marketplace_id:market}];
+  }
   const fit=/^(Relaxed|Regular|Fitted|Slim|Oversized)(?: fit)?$/i.exec(line('Fit'));
   if(fit&&schema.properties?.fit_type){
    const value=fit[1][0].toUpperCase()+fit[1].slice(1).toLowerCase();
    if(!permits(schema.properties.fit_type.items?.properties?.value,value))throw Error('明确版型不在美国实际schema中');
    attrs.fit_type=[localized('fit_type',value)];
   }
-  if(/^Long(?: sleeves?)?$/i.test(sleeves)&&schema.properties?.sleeve){
+  // Exact source-description mapping; ambiguous or duplicated lines stay unset.
+  if(/^(?:Square neck|Wide rounded-corner square neck with narrow binding)$/i.test(neck)&&schema.properties?.neck){
+   const p=schema.properties.neck.items?.properties;
+   if(!permits(p?.neck_style?.items?.properties?.value,'Square Neck'))throw Error('明确方领不在美国实际schema中');
+   attrs.neck=[{neck_style:[{value:'Square Neck',language_tag:language}],marketplace_id:market}];
+  }
+  if(/^(?:Fitted )?Long(?: sleeves?)?$/i.test(sleeves)&&schema.properties?.sleeve){
    const p=schema.properties.sleeve.items?.properties;
    const evidence=input.usPreparation?.sleeveType;
    if(evidence&&(evidence.value!=='Cuff Sleeve'||evidence.source!=='bound_supplier_photo_review'||evidence.reviewerType!=='agent'||
@@ -126,7 +225,8 @@ export function usProductAttributes(input,meta){
   if(style&&schema.properties?.style)attrs.style=[localized('style',style)];
   if(/\bmini skirt\b/i.test(style)&&schema.properties?.item_length_description)attrs.item_length_description=[localized('item_length_description','Mini')];
   const evidence=input.usPreparation?.skirtFacts;
-  if(evidence){
+  if(['bound-skirt-catalogue-v2','bound-skirt-catalogue-v3'].includes(evidence?.version))Object.assign(attrs,compileBoundSkirtCatalogueAttributes(input,meta));
+  else if(evidence){
    const choices={'高腰':'High Rise','中腰':'Mid Rise','低腰':'Low Rise'};
    if(evidence.source!=='bound_supplier_catalogue_facts'||evidence.humanReviewed!==false||!evidence.retrievedAt||
       evidence.sourceUrl!==input.goods.sourceUrl||evidence.sourceUrl!==facts.supplierModelNumberEvidence?.sourceUrl||
@@ -157,6 +257,36 @@ export function usProductAttributes(input,meta){
  const halfZip=/\bhalf[- ]zip\b/i.test(style)||hoodedHalfZip;
  const fauxSuedeButtonPullover=/^Four-button half placket$/i.test(line('Front'))&&/\bpullover\b/i.test(style)&&
   /^Faux suede made with polyester and elastane$/i.test(fabric);
+ const sweatshirt=input.usPreparation?.sweatshirtFacts;
+ if(sweatshirt?.source==='bound_supplier_womens_half_zip_sweatshirt')Object.assign(attrs,womensHalfZipAttributes(input,meta));
+ else if(sweatshirt?.source==='bound_supplier_quarter_zip_sweatshirt')Object.assign(attrs,quarterZipSweatshirtAttributes(input,meta));
+ else if(sweatshirt){
+  const supports=(definition,value)=>(definition?.enum??definition?.anyOf?.flatMap(branch=>branch.enum??[])??[]).includes(value);
+  const hood=schema.properties?.neck?.items?.properties?.neck_style?.items?.properties?.value;
+  const fit=schema.properties?.fit_type?.items?.properties?.value;
+  const dangerous=schema.properties?.supplier_declared_dg_hz_regulation?.items?.properties?.value;
+  const reversible=sweatshirt.source==='bound_supplier_reversible_hooded_zip';
+  const styleName=schema.properties?.style?.items?.properties?.value;
+  const sourceVerified = reversible
+   ? sweatshirt.neck?.raw==='连帽'&&sweatshirt.style?.value===style&&style==='Reversible, hooded, mid-length jacket'&&
+     sweatshirt.style?.closure==='拉链'&&line('Closure')==='Front zipper'&&/^Polyester$/i.test(fabric)&&
+     sweatshirt.supplierModel===facts.supplierModelNumber&&sweatshirt.dangerousGoods?.material==='涤纶'&&
+     facts.waterResistanceLevelSource?.basis?.classification==='ordinary_apparel'&&styleName?.type==='string'&&
+     style.length>=(styleName.minLength??1)&&style.length<=(styleName.maxLength??120)
+   : sweatshirt.source==='bound_supplier_sweatshirt_observation'&&sweatshirt.neck?.raw==='带帽领'&&
+     /^100% polyester$/i.test(fabric)&&facts.careInstructions==='Hand Wash Only';
+  if(meta.product_type_name!=='SWEATSHIRT'||meta.hash!==sweatshirt.schemaHash||sweatshirt.productId!==input.productId||
+     !sourceVerified||sweatshirt.sourceUrl!==input.goods.sourceUrl||
+     sweatshirt.sourceUrl!==facts.supplierModelNumberEvidence?.sourceUrl||!sweatshirt.observedAt||
+     !/^[a-f0-9]{64}$/.test(sweatshirt.archiveTextSha256)||sweatshirt.neck?.value!=='Hooded Neck'||
+     sweatshirt.fit?.raw!=='宽松型'||sweatshirt.fit?.value!=='Loose'||sweatshirt.dangerousGoods?.value!=='not_applicable'||
+     sweatshirt.dangerousGoods?.source!=='ordinary_apparel_catalogue_classification'||sweatshirt.dangerousGoods?.supplierVerified!==false||
+     !supports(hood,'Hooded Neck')||!supports(fit,'Loose')||!supports(dangerous,'not_applicable'))throw Error('同款卫衣的帽领、宽松版型或普通服装分类与冻结资料、真实schema不符');
+  if(reversible)attrs.style=[localized('style',style)];
+  attrs.neck=[{neck_style:[{value:'Hooded Neck',language_tag:language}],marketplace_id:market}];
+  attrs.fit_type=[localized('fit_type','Loose')];
+  attrs.supplier_declared_dg_hz_regulation=[localized('supplier_declared_dg_hz_regulation','not_applicable')];
+ }
  if(meta.product_type_name==='SWEATSHIRT'&&(halfZip||fauxSuedeButtonPullover)){
   const permits=(definition,value)=>(definition?.enum??definition?.anyOf?.flatMap(branch=>branch.enum??[])??[]).includes(value);
   const neckStyle=schema.properties?.neck?.items?.properties?.neck_style?.items?.properties?.value;
@@ -170,6 +300,7 @@ export function usProductAttributes(input,meta){
    attrs.supplier_declared_dg_hz_regulation=[localized('supplier_declared_dg_hz_regulation','not_applicable')];
  }
  if(meta.product_type_name==='SWEATER'){
+  const boundPullover=boundWomensPolyesterPullover(input,meta);if(boundPullover)Object.assign(attrs,boundPullover.attributes);
   // A frozen Fit line may describe the pullover when no Style line exists.
   // Keep this source-bound classification separate from supplier certification.
   const blend=fabric.match(/^(\d+)%\s*polyester,\s*(\d+)%\s*(?:spandex|elastane)$/i);
@@ -218,6 +349,49 @@ export function usProductAttributes(input,meta){
  if(/(?:^|>)\s*Women\s*(?:>|$)/i.test(category)||corduroyTunic){
   for(const [key,value]of [['department','Womens'],['target_gender','female'],['age_range_description','Adult']])if(schema.properties?.[key])attrs[key]=[localized(key,value)];
  }
+ // Ordinary coats use the actual frozen catalogue facts, including accepted
+ // free-text sleeve types. They do not require another product's exact wording.
+ if(meta.product_type_name==='COAT'&&!input.usPreparation?.coatFacts){
+  const bound=facts.boundSupplierSource;
+  const sourceBound=bound?.source==='bound_supplier_source'&&bound.sourceUrl===input.goods.sourceUrl&&
+   /^[a-f0-9]{64}$/.test(bound.sourceFactsSha256||'');
+  const men=/(?:^|>)\s*Men\s*(?:>|$)/i.test(category)&&/\bmen(?:['’]s|s)?\b/i.test(input.goods.title);
+  const women=/(?:^|>)\s*Women\s*(?:>|$)/i.test(category)&&/\bwomen(?:['’]s|s)?\b/i.test(input.goods.title);
+  if(sourceBound&&(men||women)){
+   for(const [key,value]of [['department',men?'Mens':'Womens'],['target_gender',men?'male':'female'],['age_range_description','Adult']])
+    if(schema.properties?.[key])attrs[key]=[localized(key,value)];
+   if(schema.properties?.style)attrs.style=[localized('style',style||input.goods.title)];
+   const coatLength=line('Length')||line('Pictured hem');
+   if(coatLength&&schema.properties?.item_length_description)attrs.item_length_description=[localized('item_length_description',coatLength)];
+   const closureLine=line('Closure'),closing=/\bbuttons?\b/i.test(closureLine)?'Button':/\bzipper\b/i.test(closureLine)?'Zipper':'';
+   if(closing&&schema.properties?.closure)attrs.closure=[{type:[{value:closing,language_tag:language}],marketplace_id:market}];
+   if(/^Long(?:\b|,)/i.test(sleeves)&&schema.properties?.sleeve){
+    const value=schema.properties.sleeve.items?.properties?.type?.items?.properties?.value;
+    const free=value?.type==='string'&&!value.enum&&(!value.anyOf||value.anyOf.some(v=>v.type==='string'&&!v.enum));
+    if(free)attrs.sleeve=[{type:[{value:'Long Sleeve',language_tag:language}],length_description:[{value:'long_sleeve'}],marketplace_id:market}];
+   }
+   // A catalogue classification for ordinary, unpowered textile clothing.
+   // It is not represented as a supplier hazardous-goods certificate.
+   if(/\b(?:polyester|cotton|wool|acrylic|nylon|linen|silk)\b/i.test(fabric)&&
+      !/\b(?:battery|heated|electric|chemical|protective|safety)\b/i.test(input.goods.title+' '+description)&&
+      schema.properties?.supplier_declared_dg_hz_regulation)
+    attrs.supplier_declared_dg_hz_regulation=[localized('supplier_declared_dg_hz_regulation','not_applicable')];
+  }
+ }
+ if(meta.product_type_name==='COORDINATED_OUTFIT'&&input.usPreparation?.coordinatedOutfitFacts){
+  const set=input.usPreparation.coordinatedOutfitFacts;
+  if(set.source!=='bound_supplier_top_and_pants'||set.productId!==input.productId||set.sourceUrl!==input.goods.sourceUrl||
+   set.sourceUrl!==facts.supplierModelNumberEvidence?.sourceUrl||set.supplierModel!==facts.supplierModelNumber||
+   !/^[a-f0-9]{64}$/.test(set.rawEvidenceSha256||'')||set.components!=='上衣配阔腿裤套装'||
+   set.sleeveType!=='落肩袖'||set.sleeveLength!=='长袖'||set.topStyle!=='POLO衫'||set.style!=='休闲风')throw Error('两件套属性缺少当前货源原文依据');
+  attrs.closure=[{type:[{value:'Pull On',language_tag:language}],marketplace_id:market}];
+  attrs.included_components=['Shirt','Pants'].map(value=>localized('included_components',value));
+  attrs.sleeve=[{type:[{value:'Drop Shoulder',language_tag:language}],length_description:[{value:'long_sleeve'}],marketplace_id:market}];
+  attrs.style=[localized('style','Casual')];
+  attrs.supplier_declared_dg_hz_regulation=[localized('supplier_declared_dg_hz_regulation','not_applicable')];
+ }
+ Object.assign(attrs,compileKnitCardiganAttributes(input,meta)?.attributes||{});
+ Object.assign(attrs,ponchoOutfitAttributes(input,meta)?.attributes||{});
  Object.assign(attrs,coatProductAttributes(input,meta));
  return attrs;
 }
@@ -256,17 +430,28 @@ async function readUsSchema(page,input){
 }
 
 async function setNativeShipping(page,input,record,persist){
- await page.evaluate(()=>document.querySelector('input[placeholder="亚马逊运输模板"]').scrollIntoView({block:'center'}));await page.click('input[placeholder="亚马逊运输模板"]');
+ const selected=await page.evaluate(()=>{
+  const forms=[...document.querySelectorAll('.el-form-item')].filter(e=>e.querySelector('.el-form-item__label')?.innerText.trim()==='配送模板');
+  const fields=forms.flatMap(e=>[...e.querySelectorAll('.el-select input.el-input__inner')]).filter(e=>e.getBoundingClientRect().width);
+  if(fields.length!==1)throw Error('美国配送模板原生控件不唯一');
+  const field=fields[0];field.setAttribute('data-us-native-shipping-input','true');field.scrollIntoView({block:'center'});
+  return{name:field.value,id:field.closest('.el-select')?.__vue__?.value};
+ });
+ if(selected.name===input.destination.shippingTemplate?.name&&typeof selected.id==='string'&&selected.id){
+  if(input.destination.shippingTemplate.id&&input.destination.shippingTemplate.id!==selected.id)throw Error('美国已有运输模板ID与冻结目标不符');
+  record.shippingObservation={observedAt:new Date().toISOString(),selected:selected.name,selectedId:selected.id,method:'actual_existing_native_selection'};await persist();return selected;
+ }
+ await page.click('[data-us-native-shipping-input]');
  await page.waitForFunction(()=>[...document.querySelectorAll('.el-select-dropdown li')].some(e=>e.getBoundingClientRect().width&&getComputedStyle(e).visibility==='visible'),undefined,{timeout:10000});
  const options=await page.evaluate(()=>[...document.querySelectorAll('.el-select-dropdown li')].filter(e=>e.getBoundingClientRect().width&&getComputedStyle(e).visibility==='visible').map(e=>e.innerText.trim()));
  const required=input.destination.shippingTemplate?.name,choices=required?options.filter(x=>x===required):options;
  if(choices.length!==1)throw Error('美国实际运输模板不唯一，请保存本店铺适用模板');
  record.shippingObservation={observedAt:new Date().toISOString(),options,selected:choices[0]};await persist();
- await page.focus('input[placeholder="亚马逊运输模板"]');
+ await page.focus('[data-us-native-shipping-input]');
  for(let n=0;n<=options.length;n++){
   const hover=await page.evaluate(()=>[...document.querySelectorAll('.el-select-dropdown li.hover')].filter(e=>e.getBoundingClientRect().width&&getComputedStyle(e).visibility==='visible').map(e=>e.innerText.trim()));
-  if(hover.length===1&&hover[0]===choices[0]){await page.press('input[placeholder="亚马逊运输模板"]','Enter');await page.waitForFunction(name=>document.querySelector('input[placeholder="亚马逊运输模板"]')?.value===name,choices[0],{timeout:5000});const id=await page.evaluate(()=>document.querySelector('input[placeholder="亚马逊运输模板"]')?.closest('.el-select')?.__vue__?.value);if(typeof id!=='string'||!id)throw Error('美国原生模板选中ID未读到');record.shippingObservation.selectedId=id;await persist();return{name:choices[0],id};}
-  await page.press('input[placeholder="亚马逊运输模板"]','ArrowDown');
+  if(hover.length===1&&hover[0]===choices[0]){await page.press('[data-us-native-shipping-input]','Enter');await page.waitForFunction(name=>document.querySelector('[data-us-native-shipping-input]')?.value===name,choices[0],{timeout:5000});const id=await page.evaluate(()=>document.querySelector('[data-us-native-shipping-input]')?.closest('.el-select')?.__vue__?.value);if(typeof id!=='string'||!id)throw Error('美国原生模板选中ID未读到');record.shippingObservation.selectedId=id;await persist();return{name:choices[0],id};}
+  await page.press('[data-us-native-shipping-input]','ArrowDown');
  }
  throw Error('美国运输模板键盘选择未确认');
 }
@@ -314,6 +499,7 @@ export async function prepareUsDraft(page,input,record,persist,adapters={}){
  if(saved&&!record.preparedInput)throw Error('原美国保存结果待对账但冻结输入缺失，不重新保存');
  if(record.preparedInput){
   const p=assertUsPreparedIdentity(input,record.preparedInput);
+  bindGenericSizeSchema(p,record.schemaObservation);
   if(saved){
    const resumable=record.phase==='us_save_unknown'&&record.status==='save_unknown'&&record.requestSent===false&&
     record.response===null&&record.submitted===null&&!record.confirmationRecovery&&record.schemaValidation?.passed===true&&
@@ -347,7 +533,12 @@ export async function prepareUsDraft(page,input,record,persist,adapters={}){
  const origin=input.publicationFacts?.countryOfOrigin;if(!origin)throw Error('请先保存本款实际原产国');
  record.schemaObservation=meta;await persist();
  const native=await api.preparePage(page,input,record,persist),prepared=makeUsPreparedInput(input,meta,native.brand);prepared.destination.shippingTemplate=native.shippingTemplate;
+ if(record.schemaValidation?.passed===false){
+  (record.attributeCompilationHistory??=[]).push({at:new Date().toISOString(),schemaValidation:clone(record.schemaValidation),productAttributes:clone(record.productAttributes),toolRevision:'frozen-catalogue-labels-v2'});await persist();
+ }
  const attributes=usProductAttributes(prepared,meta),wire={...input,usPrepared:prepared,usProductAttributes:attributes};record.productAttributes=attributes;record.preparedInput=prepared;
+ const cardigan=compileKnitCardiganAttributes(prepared,meta);if(cardigan)record.derivedAttributeEvidence=cardigan.evidence;
+ const boundPullover=boundWomensPolyesterPullover(prepared,meta);if(boundPullover)record.derivedAttributeEvidence=boundPullover.evidence;
  const previewBody={...clone(draft.data),attributes:{merchant_shipping_group:[{value:native.shippingTemplate.id}]},with_publish:false,publish:false};
  const preview=patchUsDraftPayload(previewBody,wire,input.urls);record.schemaValidation=await validate({data:preview},meta);record.phase='us_save_unknown';await persist();
  await api.save(page,wire,input.urls,record,persist,patchUsDraftPayload);

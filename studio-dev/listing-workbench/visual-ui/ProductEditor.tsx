@@ -1,3 +1,4 @@
+import {useNativeGalleryReadiness} from './NativeGalleryReadiness';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import AboutOpenSource from './AboutOpenSource';
 import { createRoot, type Root } from 'react-dom/client';
@@ -179,6 +180,11 @@ function ProductMaterials({editor}:{editor:Editor}) {
 
 function ProductStep({editor}:{editor:Editor}) {
   const p=editor.product;
+  const handWash=p.publicationCareOverride?.source==='user_product_override'
+    &&p.publicationCareOverride.productId===p.id
+    &&p.publicationCareOverride.sourceUrl===p.sourceUrl
+    &&p.publicationCareOverride.value==='Hand Wash Only'
+    &&p.sourceImport?.supplier?.attributes?.['洗涤方式']==='手洗';
   const [facts,setFacts]=useState<Record<string,string>>({});
   const [asinAction,setAsinAction]=useState<'capture'|'insight'|''>('');
   const [asinError,setAsinError]=useState('');
@@ -259,12 +265,12 @@ function ProductStep({editor}:{editor:Editor}) {
         <label>刊登原产国<input aria-label="原产国代码" value="CN" readOnly/>
           <span>中国（CN）· 所有产品按工作台统一设置刊登。</span>
         </label>
-        <label>刊登护理说明<input aria-label="刊登护理说明" value="Machine Wash" readOnly/>
-          <span>机洗（Machine Wash）· 来源于用户统一设置，后续无需逐款填写。</span>
+        <label>刊登护理说明<input aria-label="刊登护理说明" value={handWash?'Hand Wash Only':'Machine Wash'} readOnly/>
+          <span>{handWash?'手洗 · 已按本款货源及用户确认设置。':'机洗 · 来源于用户统一设置。'}</span>
         </label>
       </div>
       {(p.countryOfOrigin||p.careInstructions||p.countryOfOriginEvidence)&&<details><summary>查看原始产地与护理资料</summary>
-        <p>原资料保留用于追溯；新发布统一使用以上刊登选项。</p>
+        <p>新刊登使用上方显示的设置。原资料保留用于追溯。</p>
         {p.countryOfOrigin&&<p>原资料产地：{text(p.countryOfOrigin)}</p>}
         {p.countryOfOriginEvidence&&<p>原资料产地依据：{text(p.countryOfOriginEvidence)}</p>}
         {p.careInstructions&&<p>原资料护理：{text(p.careInstructions)}</p>}
@@ -387,6 +393,8 @@ function DeliveryStep({editor,sets,error,selectedGallery}:{editor:Editor;sets:Cr
   const [exporting,setExporting]=useState(false);
   const [erpSourceReadyKey,setErpSourceReadyKey]=useState('');
   const gallery=sets.gallery;
+  const nativeSelected=editor.product.engineGallerySelection!=null;
+  const native=useNativeGalleryReadiness(editor.product.id,editor.accountId,editor.product.engineGallerySelection?.contentSha256,editor.online);
   const colourScope=JSON.stringify([editor.accountId,editor.product.id,editor.product.masterColor,editor.product.generatedGallerySelection,gallery?._projectId]);
   const [colourState,setColourState]=useState<{scope:string;data?:DeliveryColours;error?:string}>({scope:''});
   const [colourAttempt,retryColours]=useState(0);
@@ -408,15 +416,15 @@ function DeliveryStep({editor,sets,error,selectedGallery}:{editor:Editor;sets:Cr
   const currentColours=colourState.scope===colourScope?colourState:undefined;
   const colours=colourDeliveryProgress(currentColours?.data);
   const master=masterDeliveryProgress(editor.product,gallery,selectedGallery);
-  const collectionReady=!error&&master.ready&&colours.ready;
-  const collectionBlockReason=error?'母版记录读取失败，请刷新后重试。':!master.ready?master.reason:currentColours?.error?'变体套图读取失败：'+currentColours.error:colours.reason;
-  const finals=Object.entries(sets).flatMap(([kind,plan])=>(plan?.images||[]).flatMap((image,i)=>image.final_url?[{image,i,kind}]:[]));
+  const collectionReady=nativeSelected?native.ready:!error&&master.ready&&colours.ready;
+  const collectionBlockReason=nativeSelected?native.reason:error?'母版记录读取失败，请刷新后重试。':!master.ready?master.reason:currentColours?.error?'变体套图读取失败：'+currentColours.error:colours.reason;
+  const finals=nativeSelected?(native.data?.images||[]).map(row=>({image:{final_url:row.url,role:row.color+' '+(row.slot+1)},i:row.slot,kind:'gallery'})):Object.entries(sets).flatMap(([kind,plan])=>(plan?.images||[]).flatMap((image,i)=>image.final_url?[{image,i,kind}]:[]));
   const fullText=fields.filter(([key])=>editor.copy[key]).map(([key,label])=>label+'\n'+editor.copy[key]).join('\n\n');
   const checks=[
     ['文案已填写',Boolean(editor.copy.title&&editor.copy.bullets&&editor.copy.description)],
-    ['母版分镜已保存',Boolean(gallery?.images?.length)],
-    [master.imageLabel,master.imagesReady],
-    [master.setLabel,master.setReady],['变体套图检查与 SKU 关联',colours.ready],['已交 ERP 发布',editor.completed===true],
+    ['母版编排已保存',nativeSelected?native.ready:Boolean(gallery?.images?.length)],
+    [nativeSelected?'新版首色七图检查':master.imageLabel,nativeSelected?native.ready:master.imagesReady],
+    [nativeSelected?(native.data?.acceptanceMode==='user_directed_release'?'本款图片按用户指令放行':'新版整套与原模板检查'):master.setLabel,nativeSelected?native.ready:master.setReady],['变体套图交接与 SKU 关联',nativeSelected?native.ready:colours.ready],['已交 ERP 发布',editor.completed===true],
   ] as const;
   const saveText=()=>{
     const url=URL.createObjectURL(new Blob([fullText],{type:'text/plain;charset=utf-8'})),anchor=document.createElement('a');
@@ -430,7 +438,7 @@ function DeliveryStep({editor,sets,error,selectedGallery}:{editor:Editor;sets:Cr
         onClick={async()=>{setExporting(true);try{await editor.exportZip()}finally{setExporting(false)}}}><Download size={15}/>{exporting?'正在打包…':'下载可选备份 ZIP'}</button></>}>
       {error&&<p role="alert">{error}</p>}<div className="pe-tags">{checks.map(([label,ok])=><span className={ok?'pe-ok':''} key={label}>{ok?'✓':'○'} {label}</span>)}</div>
       <div aria-label="变体套图交付进度" role="status">
-        {currentColours?.data?<><p>当前母版的变体套图：{colours.totalColors} 色 · {colours.totalImages} 张；已出图 {colours.images}/{colours.totalImages}，检查通过 {colours.checked}/{colours.totalImages}，已关联 {colours.linked}/{colours.totalColors} 色。</p>
+        {nativeSelected?<><p>{native.ready?`已核对正式套图：${native.data?.colors} 色 · ${(native.data?.images||[]).length} 个图位，所有颜色共用同一张尺码图。`:native.reason}</p>{native.data?.acceptanceMode==='user_directed_release'&&<p>其中 {native.data.qualityExceptionCount} 个图位按本款用户指令放行，原质检缺陷及成图记录已保留。</p>}</>:currentColours?.data?<><p>当前母版的变体套图：{colours.totalColors} 色 · {colours.totalImages} 张；已出图 {colours.images}/{colours.totalImages}，检查通过 {colours.checked}/{colours.totalImages}，已关联 {colours.linked}/{colours.totalColors} 色。</p>
           <ul>{colours.rows.map(row=><li key={row.key}>{row.color} · 已出图 {row.images}/{row.total} · 检查通过 {row.checked}/{row.total} · {row.state}</li>)}</ul></>:<p>{currentColours?.error?'变体套图读取失败：'+currentColours.error:colours.reason}</p>}
         {!collectionReady&&<p>{collectionBlockReason}</p>}
         <button onClick={()=>retryColours(value=>value+1)} disabled={!editor.online}>刷新套图检查状态</button>
@@ -440,7 +448,7 @@ function DeliveryStep({editor,sets,error,selectedGallery}:{editor:Editor;sets:Cr
       <pre>{fullText||'请先编辑 Listing 文案。'}</pre>
     </Section>
     <Section title="成图墙" hint="点击图片查看原图。"><div className="pe-assets">
-      {finals.map(({image,i,kind})=><article key={kind+i}><a href={image.final_url!} target="_blank" rel="noreferrer"><img src={image.final_url!} alt={image.role||'成图 '+(i+1)} loading="lazy"/></a>
+      {finals.map(({image,i,kind},position)=><article key={kind+position}><a href={image.final_url!} target="_blank" rel="noreferrer"><img src={image.final_url!} alt={image.role||'成图 '+(i+1)} loading="lazy"/></a>
         <div><span>{kind==='gallery'?'套图':'A+'} {i+1} · 生成结果</span><a href={image.final_url!} download>下载</a></div></article>)}
       </div>{!finals.length&&<p>暂无成图，可在商品作图中制作。</p>}
     </Section>

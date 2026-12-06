@@ -1,3 +1,4 @@
+import {queryVerifiedCategoryPath} from './ego-category-path-query.mjs';
 const visible=e=>!!e.getBoundingClientRect().width;
 const norm=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,'');
 
@@ -46,7 +47,8 @@ export function schemaVariation(meta,items){
  const theme=['COLOR_NAME/SIZE_NAME','COLOR/SIZE','SIZE_NAME/COLOR_NAME','SIZE/COLOR'].find(v=>themes.includes(v));
  if(!theme)throw Error('ERP类目未提供可用的颜色尺码变体主题');
  const parts=sizeField.split('.'),sizeMeta=get(parts[0],parts[2]),values=sizeMeta.enum,labels=sizeMeta.enumNames||[];
- const aliases={xsmall:'xs',xxsmall:'xxs',small:'s',medium:'m',large:'l',xlarge:'xl',xxlarge:'xxl',xxxlarge:'xxxl',onesize:'onesize',均码:'onesize'};
+ const aliases={xsmall:'xs',xxsmall:'xxs',small:'s',medium:'m',large:'l',xlarge:'xl',xxlarge:'xxl',xxxlarge:'xxxl',
+  '2xl':'xxl','2xlarge':'xxl','3xl':'xxxl','3xlarge':'xxxl',onesize:'onesize',均码:'onesize'};
  const canonical=s=>{let n=norm(s);return aliases[n]||n;};
  const sizeValues={};for(const label of new Set(items.map(i=>i.size))){
   if(!values){sizeValues[label]=label;continue;}
@@ -67,7 +69,7 @@ export function schemaVariation(meta,items){
    const value=Object.hasOwn(d,'const')?d.const:Object.hasOwn(d,'default')?d.default:d.enum?.length===1?d.enum[0]:undefined;
    return value!==undefined&&(!d.enum||d.enum.includes(value))?value:undefined;
   };
-  const definitions=itemSchema.properties,attributes={},actualSizes=[...new Set(Object.values(sizeValues))];
+  const definitions=itemSchema.properties,attributes={};let actualSizes=[...new Set(Object.values(sizeValues))];
   const system=uniqueDefault(definitions.size_system);
   if(required.includes('size_system')&&system===undefined)throw Error('真实schema无法唯一确定尺码体系');
   if(system!==undefined)attributes.size_system=system;
@@ -98,14 +100,27 @@ export function schemaVariation(meta,items){
      for(const child of value.allOf||[])visit(child);
     };visit(node);return result;
    };
-   const classes=new Set(),classEnums=deref(definitions.size_class)?.enum;
+   const classes=new Set(),classMappings=new Map(),classEnums=deref(definitions.size_class)?.enum;
    const walk=node=>{
     if(!node||typeof node!=='object')return;
     if(node.if&&node.then){
      const predicate=rootConstraints(node.if),then=rootConstraints(node.then),allowed=then[parts[2]];
-     if(predicate.size_class&&allowed&&actualSizes.every(size=>allowed.includes(size))&&
+     if(predicate.size_class&&allowed&&
         (!predicate.size_system||(system!==undefined&&predicate.size_system.includes(system)))){
-      for(const value of predicate.size_class)if(!classEnums||classEnums.includes(value))classes.add(value);
+      // A global enum may contain 2x_l for another sizing system while this
+      // target's Alpha branch permits only xx_l. Resolve label synonyms within
+      // the actual conditional pool, then require one class AND one mapping.
+      const mapping={};let complete=true;
+      for(const label of Object.keys(sizeValues)){
+       const candidates=allowed.filter(value=>values?.includes(value));
+       const exact=candidates.filter(value=>norm(value)===norm(label));
+       const matches=exact.length===1?exact:candidates.filter(value=>canonical(value)===canonical(label)||canonical(labels[values.indexOf(value)])===canonical(label));
+       if(matches.length!==1){complete=false;break;}mapping[label]=matches[0];
+      }
+      if(complete)for(const value of predicate.size_class)if(!classEnums||classEnums.includes(value)){
+       classes.add(value);const mappings=classMappings.get(value)||new Map();
+       mappings.set(JSON.stringify(mapping),mapping);classMappings.set(value,mappings);
+      }
      }
     }
     for(const value of Object.values(node))if(value&&typeof value==='object'){
@@ -114,6 +129,10 @@ export function schemaVariation(meta,items){
    };walk(schema);
    if(classes.size!==1)throw Error('真实schema无法按全部变体唯一确定尺码类别');
    [sizeClass]=classes;
+   const mappings=classMappings.get(sizeClass);
+   if(mappings.size!==1)throw Error('真实schema尺码类别内的标签映射仍有歧义');
+   Object.assign(sizeValues,mappings.values().next().value);
+   actualSizes=[...new Set(Object.values(sizeValues))];
   }
   if(sizeClass!==undefined)attributes.size_class=sizeClass;
   for(const key of required){
@@ -212,6 +231,50 @@ async function readNativeRecommendations(page){
  return page.evaluate(()=>{const d=[...document.querySelectorAll('[role=dialog][aria-label="亚马逊产品类型推荐"]')].find(e=>e.getBoundingClientRect().width);return [...d.querySelectorAll('label.el-radio')].map((e,index)=>({index,text:e.innerText.split(/[\u3400-\u9fff]/)[0].replace(/[\uE000-\uF8FF]/g,' > ').replace(/\s+/g,' ').trim()}));});
 }
 
+async function addFlattenedVariant(page,input,record,persist){
+ const [variant]=input.goodsItems,draft=input.destination;
+ const sizeLabel={'apparel_size.0.size':'服装尺码数值','shirt_size.0.size':'衬衫尺码数值'}[draft.variationFields.size];
+ if(input.goodsItems.length!==1||variant.sku!==draft.erpAssignedSku||!draft.sizeValues[variant.size]||
+    !sizeLabel||draft.variationFields.color!=='color.0.value')throw Error('无可靠方式把单体恢复为当前类目的唯一真实变体');
+ const dialog='[role=dialog][aria-label="修改属性值"]';
+ for(const [label,value] of [[sizeLabel,variant.size],['颜色',variant.color]]){
+  const selector=await page.evaluate(({draftId,store,label})=>{
+   const visible=e=>!!e.getBoundingClientRect().width;
+   if(location.hash!=='#/amazon/product/'+draftId+'?type=draft'||document.querySelector('input[placeholder="店铺"]')?.value!==store)throw Error('录入单体变体前原草稿或店铺变化');
+   const roots=[...document.querySelectorAll('.el-form-item')].filter(item=>visible(item)&&[...item.querySelectorAll('label')].some(e=>e.innerText.trim()===label));
+   const tags=roots.flatMap(item=>[...item.querySelectorAll('span.el-tag')].filter(visible));
+   if(tags.length!==1||tags[0].innerText.trim()!=='添加属性')throw Error('原变体属性已有值或入口不唯一：'+label);
+   document.querySelectorAll('[data-flat-variant-attribute]').forEach(e=>e.removeAttribute('data-flat-variant-attribute'));
+   tags[0].setAttribute('data-flat-variant-attribute','true');return '[data-flat-variant-attribute="true"]';
+  },{draftId:draft.draftId,store:input.store,label});
+  await page.click(selector);
+  await page.waitForSelector(dialog+' input[placeholder="输入属性"]',{state:'visible',timeout:7000});
+  await page.fill(dialog+' input[placeholder="输入属性"]',value);
+  await page.click(dialog+' .el-dialog__footer button.el-button--primary');
+  await page.waitForFunction(()=>![...document.querySelectorAll('[role=dialog][aria-label="修改属性值"]')].some(e=>e.getBoundingClientRect().width),undefined,{timeout:7000});
+ }
+ const selector=await page.evaluate(({expected,sizeLabel})=>{
+  const rows=[...document.querySelectorAll('.el-table__body-wrapper tr')].filter(r=>r.getBoundingClientRect().width&&r.querySelector('input[placeholder="sku"]'));
+  if(rows.length!==1)throw Error('ERP没有生成唯一真实变体');
+  const row=rows[0],sku=row.querySelector('input[placeholder="sku"]');
+  const headers=[...row.closest('.el-table').querySelectorAll('.el-table__header-wrapper th')];
+  const valueFor=label=>{
+   const matching=headers.filter(cell=>cell.getBoundingClientRect().width&&cell.innerText.trim()===label);
+   if(matching.length!==1)throw Error('原生新变体的列不唯一：'+label);
+   const key=[...matching[0].classList].find(name=>/^el-table_\d+_column_\d+$/.test(name));
+   const cells=key?[...row.cells].filter(cell=>cell.classList.contains(key)):[];
+   if(cells.length!==1)throw Error('原生新变体缺少列：'+label);
+   return cells[0].innerText.trim();
+  };
+  if(valueFor(sizeLabel)!==expected.size||valueFor('颜色')!==expected.color||sku.value)throw Error('原生新变体的颜色、尺码或SKU与档案不一致');
+  sku.setAttribute('data-flat-variant-sku','true');return '[data-flat-variant-sku="true"]';
+ },{expected:variant,sizeLabel});
+ await page.fill(selector,variant.sku);
+ record.flattenedVariantRestoration={draftId:String(draft.draftId),originalStandaloneSku:draft.erpAssignedSku,sku:variant.sku,
+  color:variant.color,size:variant.size,observedAt:new Date().toISOString(),via:'native_variant_attribute_editor'};
+ await persist();
+}
+
 export async function prepareNativeDraft(page,input,record,persist){
  const url='https://www.junfeikuajing.com/#/amazon/product/'+record.draftId+'?type=draft';
  await page.goto(url);await page.waitForFunction(()=>document.querySelector('input[placeholder="产品标题"]')?.value,undefined,{timeout:20000});
@@ -242,8 +305,13 @@ export async function prepareNativeDraft(page,input,record,persist){
   if(verifiedPath&&sourceTitle&&norm(sourceTitle)!==norm(input.goods.title)&&!exactPaths().length){
    candidates=await requestRecommendationsForSourceTitle(page,sourceTitle,input.goods.title,readNativeRecommendations);
    await noteRecommendations(sourceTitle);
-   if(exactPaths().length!==1)throw Error('ERP重新识别后仍未找到唯一的已核实类目');
   }
+  if(verifiedPath&&!exactPaths().length){
+   candidates=await queryVerifiedCategoryPath({path:verifiedPath,draftId:record.draftId,record,candidates,
+    lookup:leaf=>requestRecommendationsForSourceTitle(page,leaf,input.goods.title,readNativeRecommendations),persist,samePath:sameCategoryPath});
+   await noteRecommendations(record.categoryPathQuery.query);
+  }
+  if(verifiedPath&&exactPaths().length!==1)throw Error('ERP重新识别后仍未找到唯一的已核实类目');
   const selected=chooseCategory(candidates,hints,input.goods.title);record.categoryChoice=selected;await persist();
   // Click the full, source-matched radio label. The decorative inner span can
   // be reported underneath its own modal by the trusted pointer resolver.
@@ -257,20 +325,43 @@ export async function prepareNativeDraft(page,input,record,persist){
   variationProperties:Object.fromEntries(Object.entries(schema?.properties||{}).filter(([key])=>/^(?:color|color_name|size|size_name|.*_size)$/.test(key)).map(([key,definition])=>[key,Object.keys(definition?.items?.properties||{})])),
   themes:schema?.properties?.variation_theme?.items?.properties?.name?.enum||[]};await persist();
  Object.assign(input.destination,schemaVariation(meta,input.goodsItems));record.resolvedDestination={...input.destination};await persist();
+ if(input.destination.flattenedSingleSku){
+  if(input.goodsItems.length!==1||input.goodsItems[0].sku!==input.destination.erpAssignedSku)throw Error('单体原SKU与唯一真实变体不符');
+  const multi=await page.evaluate(()=>{
+   const labels=[...document.querySelectorAll('label.el-radio')].filter(e=>e.getBoundingClientRect().width&&e.innerText.trim()==='多变体'&&e.closest('.el-form-item')?.innerText.includes('售卖形式'));
+   if(labels.length!==1)throw Error('售卖形式缺少唯一多变体选项');
+   const label=labels[0];label.setAttribute('data-source-single-sku-variation','true');
+   return label.classList.contains('is-checked')||label.querySelector('input[type=radio]')?.checked;
+  });
+  if(!multi)await page.click('[data-source-single-sku-variation="true"]');
+  await page.waitForSelector('input[placeholder="变体主体"]',{state:'visible',timeout:8000});
+ }
  await page.evaluate(()=>{const e=document.querySelector('input[placeholder="变体主体"]');if(!e)throw Error('ERP变体主题控件变化');e.scrollIntoView({block:'center',inline:'nearest'});});
  await page.click('input[placeholder="变体主体"]');
  await page.waitForFunction(value=>[...document.querySelectorAll('.el-select-dropdown li')].some(e=>e.getBoundingClientRect().width&&e.innerText.includes('('+value+')')),input.destination.themeValue,{timeout:8000});
  const theme=await page.evaluate(value=>{const es=[...document.querySelectorAll('.el-select-dropdown li')].filter(e=>e.getBoundingClientRect().width&&e.innerText.includes('('+value+')'));if(es.length!==1)throw Error('ERP变体主题选项不唯一');return es[0].innerText.trim();},input.destination.themeValue);await pickOption(page,theme,{selector:'input[placeholder="变体主体"]'},record,persist,'variation_theme');
- await page.waitForFunction(()=>[...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].some(e=>e.getBoundingClientRect().width),undefined,{timeout:8000});
- const mappings=await page.evaluate(()=>{const d=[...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].find(e=>e.getBoundingClientRect().width);return [...d.querySelectorAll('.el-table__body tr')].map((r,i)=>({field:r.cells[1]?.innerText.trim(),index:i}));});
- for(const mapping of mappings){
+ if(!input.destination.flattenedSingleSku)await page.waitForFunction(()=>[...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].some(e=>e.getBoundingClientRect().width),undefined,{timeout:8000});
+ const mappings=await page.evaluate(()=>{const d=[...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].find(e=>e.getBoundingClientRect().width);return d?[...d.querySelectorAll('.el-table__body tr')].map((r,i)=>({field:r.cells[1]?.innerText.trim(),index:i})):null;});
+ if(input.destination.flattenedSingleSku&&mappings){
+  const confirmedEmpty=await page.evaluate(()=>{
+   const visible=e=>e.getBoundingClientRect().width>0;
+   const dialog=[...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].filter(visible);
+   const fields=dialog.length===1&&[...dialog[0].querySelectorAll('input[placeholder="关联旧的属性"]')].filter(visible);
+   return fields&&fields.length===2&&fields.every(input=>!input.value)&&![...document.querySelectorAll('input[placeholder="sku"]')].some(visible);
+  });
+  if(!confirmedEmpty||mappings.length!==2||new Set(mappings.map(row=>row.field)).size!==2||mappings.some(row=>!Object.values(input.destination.variationFields).includes(row.field)))throw Error('旧变体并非空白或原生尺码颜色字段变化');
+ }
+ for(const mapping of input.destination.flattenedSingleSku?[]:mappings||[]){
   const kind=mapping.field===input.destination.variationFields.color?'color':mapping.field===input.destination.variationFields.size?'size':null;if(!kind)throw Error('ERP主题包含未提供的第三变体维度');
   await page.click('[role=dialog][aria-label="替换变体主题"] input >> nth='+mapping.index);
   await page.waitForFunction(()=>[...document.querySelectorAll('.el-select-dropdown li')].some(e=>e.getBoundingClientRect().width),undefined,{timeout:5000});
   const label=await page.evaluate(kind=>{const es=[...document.querySelectorAll('.el-select-dropdown li')].filter(e=>e.getBoundingClientRect().width&&new RegExp('^'+kind+'(?:\\('+kind+'\\))?$','i').test(e.innerText.trim()));if(es.length!==1)throw Error('无法关联采集的'+kind+'维度');return es[0].innerText.trim();},kind);await pickOption(page,label,{selector:'[role=dialog][aria-label="替换变体主题"] input',index:mapping.index},record,persist,'variation_'+kind);
  }
- await page.click('[role=dialog][aria-label="替换变体主题"] .el-dialog__footer button:has-text("确定")');
- await page.waitForFunction(()=>![...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].some(e=>e.getBoundingClientRect().width),undefined,{timeout:5000});
+ if(mappings){
+  await page.click('[role=dialog][aria-label="替换变体主题"] .el-dialog__footer button:has-text("确定")');
+  await page.waitForFunction(()=>![...document.querySelectorAll('[role=dialog][aria-label="替换变体主题"]')].some(e=>e.getBoundingClientRect().width),undefined,{timeout:5000});
+ }
+ if(input.destination.flattenedSingleSku)await addFlattenedVariant(page,input,record,persist);
  await page.evaluate(input=>{
   if(location.hash!=='#/amazon/product/'+input.destination.draftId+'?type=draft'||document.querySelector('input[placeholder="店铺"]')?.value!==input.store)throw Error('ERP草稿店铺身份变化');
   const set=(e,v)=>{if(!e)throw Error('ERP字段缺失');Object.getOwnPropertyDescriptor(e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,String(v));e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};

@@ -14,40 +14,6 @@ mountImageGeneration=function(){
  const note=document.createElement('p');note.className='sub';note.textContent='查看和接续原母版的颜色任务及关联记录。新图片制作使用上方商品作图。';
  colors.before(history);history.append(title,note,colors);colors.hidden=false;host.hidden=false;
 };
-// One research entry: keywords and review insights share the same ASIN/site input.
-function arrangeUnifiedResearch(){
- if(view!=='listing'||listingWorkspaceStep!=='product')return;
- const main=document.querySelector('.wb-main'),input=document.getElementById('competitorAsins'),research=input?.closest('section'),reviews=document.getElementById('buyerInsightsResult')?.closest('section');if(!main||!research||!reviews)return;
- let combined=main.querySelector('#unifiedResearch');
- if(!combined){
-  combined=document.createElement('section');combined.id='unifiedResearch';combined.className='workspace-section';
-  const heading=document.createElement('h2');heading.textContent='关键词与买家评论 · 联合 AI 分析';
-  const intro=document.createElement('p');intro.className='sub';intro.style.margin='12px 0';intro.textContent='输入同站点竞品 ASIN，一次获取关键词和评论，分析流量词、买家痛点与卖点；结果自动供后续文案和图片策划使用。';
-  combined.append(heading,intro);main.querySelector(':scope > .titlebar').after(combined);
-  const next=document.createElement('button');next.type='button';next.className='link research-next';next.textContent='继续编辑 Listing 文案 →';next.onclick=()=>document.querySelector('[data-wb-step="copy"]')?.click();combined.append(next);
- }
- const next=combined.querySelector('.research-next');
- research.querySelector('h2').textContent='竞品 ASIN 与关键词';const intro=research.querySelector('h2 + p');if(intro)intro.hidden=true;
- const oldFold=research.parentElement?.tagName==='DETAILS'?research.parentElement:null;
- research.classList.add('research-subsection');combined.insertBefore(research,next);if(oldFold)oldFold.remove();
- reviews.classList.add('research-subsection');combined.insertBefore(reviews,next);
- if(!reviews.querySelector('.review-retry')){
-  const retry=document.createElement('details');retry.className='review-retry';const summary=document.createElement('summary');summary.textContent='评论获取异常？展开单独重取 / 重试分析';retry.append(summary);
-  const result=document.getElementById('buyerInsightsResult'),status=document.getElementById('buyerReviewStatus');
-  for(const el of [...reviews.children])if(el!==result&&el!==status&&el.tagName!=='H2')retry.append(el);
-  reviews.querySelector('h2').textContent='买家评论与 AI 洞察';reviews.append(retry);
- }
- const site=document.getElementById('competitorMarket'),reviewSite=document.getElementById('reviewMarket'),reviewInput=document.getElementById('reviewAsins');
- const sync=()=>{if(reviewSite.value!==site.value){reviewSite.value=site.value;reviewSite.onchange?.()}reviewInput.value=input.value};
- // Replace listeners on the persistent controls when the review panel is remounted.
- if(input._unifiedSync)input.removeEventListener('input',input._unifiedSync);if(site._unifiedSync)site.removeEventListener('change',site._unifiedSync);
- input._unifiedSync=site._unifiedSync=sync;input.addEventListener('input',sync);site.addEventListener('change',sync);sync();
-
-}
-const mountBuyerBeforeUnified=mountBuyerInsights;
-mountBuyerInsights=function(initialMarket){mountBuyerBeforeUnified(initialMarket);arrangeUnifiedResearch()};
-const renderBeforeUnifiedResearch=render;
-render=function(){renderBeforeUnifiedResearch();arrangeUnifiedResearch()};
 async function exportProductDelivery(button=document.getElementById('wbExport')){
  const p=product();if(!p)return;
  if(button){button.disabled=true;button.textContent='正在打包文案和图片…'}

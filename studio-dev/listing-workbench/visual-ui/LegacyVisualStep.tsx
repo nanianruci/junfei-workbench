@@ -9,10 +9,11 @@ import {
 } from "lucide-react";
 
 import JobProgress from "./JobProgress";
+import AplusPresets, { APLUS_FORMATS } from "./AplusPresets";
 import { downloadImages } from "./download-images";
 import { useToast } from "./toast";
 import type { ListingState } from "./bridge";
-import type { Plan, PlanImage } from "./types";
+import type { AplusSettings, Plan, PlanImage } from "./types";
 
 const SHOT_LABELS: Record<string, string> = {
   white_main: "白底主图",
@@ -72,7 +73,8 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
   } = state;
 
   const [deliverable, setDeliverable] = useState<"gallery" | "aplus">("aplus");
-  const [count, setCount] = useState(7);
+  const [count, setCount] = useState(5);
+  const [aplusSettings, setAplusSettings] = useState<AplusSettings>({ format: "advanced", layoutTemplateIds: [] });
   const [visualTone, setVisualTone] = useState("natural");
   const [language, setLanguage] = useState("en");
   const [brief, setBrief] = useState("");
@@ -94,8 +96,9 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
     setCount(creativeSets[deliverable]?.images?.length || (deliverable === "aplus" ? 5 : 7));
     setBrief(creativeSets[deliverable]?.creative_brief || "");
     setLanguage(creativeSets[deliverable]?.language || "en");
+    setAplusSettings(plan?.aplusSettings || { format: "advanced", layoutTemplateIds: [] });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deliverable]);
+  }, [deliverable, plan?._projectId]);
 
   const planning = jobs.plan?.status === "running";
   const setJob = jobs.render_set;
@@ -239,6 +242,14 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
         </label>
       </div>
 
+      <AplusPresets options={{ settings: aplusSettings, count, visualTone, language }} disabled={planning || settingAll}
+        onApply={next => {
+          setAplusSettings(next.settings);
+          setCount(next.count);
+          setVisualTone(next.visualTone);
+          setLanguage(next.language);
+        }} />
+
       <div className="vs-toolbar">
         <div className="vs-segment" aria-label="交付物类型">
           <button className={deliverable === "aplus" ? "active" : ""} onClick={() => setDeliverable("aplus")}>
@@ -248,7 +259,7 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
         <label className="vs-compact-field">
           <span>张数</span>
           <select value={count} onChange={(e) => setCount(Number(e.target.value))} disabled={planning}>
-            {(deliverable === "aplus" ? [4, 5, 6] : [5, 6, 7, 8]).map((v) => <option key={v} value={v}>{v} 张</option>)}
+            {(deliverable === "aplus" ? [4, 5, 6] : [5, 6, 7, 8]).map((v) => <option key={v} value={v} disabled={v < aplusSettings.layoutTemplateIds.length}>{v} 张</option>)}
           </select>
         </label>
         <label className="vs-compact-field">
@@ -264,7 +275,7 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
           </select>
         </label>
         <button className="vs-button secondary"
-          onClick={() => void runPlan({ target_count: count, deliverable, visual_tone: visualTone, language, brief })}
+          onClick={() => void runPlan({ target_count: count, deliverable, visual_tone: visualTone, language, brief, aplusSettings })}
           disabled={planning || settingAll}>
           {planning ? <><Loader2 className="spin" size={14} /> 策划中</> : <><WandSparkles size={14} /> {plan ? "重新策划" : "生成整套方案"}</>}
         </button>
@@ -339,6 +350,7 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
             </div>
           )}
           <div className="vs-strategy-strip">
+            <div><span>当前分镜尺寸</span><strong>{APLUS_FORMATS[plan.aplusSettings?.format || "advanced"]}</strong></div>
             <div><span>套图叙事</span><strong>{plan.story || "按购买决策顺序逐张解决疑虑"}</strong></div>
             <div><span>产品视觉身份</span><strong>{[
               plan.product_profile?.category_family, plan.product_profile?.object_behavior,
@@ -635,7 +647,7 @@ export default function LegacyVisualStep({ state }: { state: ListingState }) {
                   <div>
                     <div className="vs-form-row">
                       <label><span>制作方式</span><input value="图片模型图文整图直出 · 高保真产品参考" disabled /></label>
-                      <label><span>画布</span><input value={active.size || ""}
+                      <label><span>画布</span><input value={active.size || ""} readOnly={deliverable === "aplus"}
                         onChange={(e) => patchActive({ size: e.target.value })}
                         onBlur={(e) => patchActive({ size: e.target.value }, true)} /></label>
                     </div>

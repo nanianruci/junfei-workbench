@@ -120,6 +120,17 @@ class UkCoatWeaveTest(CoatFactsTest):
         self.assertFalse(amended['input']['ukPreparation']['coatWeave']['supplierVerified'])
         self.assertEqual(json.loads(next((self.folder/'amendments').glob('*.json')).read_text('utf8'))['previousUkPreparation'],self.receipt['ukPrepare'])
 
+    def test_ordinary_bound_coat_accepts_catalogue_choice_after_actual_us_schema_pass(self):
+        evidence=self.prepare_uk();self.source.pop('usPreparation')
+        self.source['goods']['sourceUrl']='https://detail.1688.com/offer/123456.html'
+        self.source.setdefault('publicationFacts',{})['boundSupplierSource']={'source':'bound_supplier_source',
+            'sourceUrl':self.source['goods']['sourceUrl'],'sourceFactsSha256':'a'*64}
+        self.receipt['usPrepare']={'schemaObservation':{'product_type_name':'COAT'},'persistedSchemaValidation':{'passed':True}}
+        self.receipt['ukPrepare']['categoryChoice']={'text':'Fashion Men Clothing Coats Jackets & Gilets Coats'}
+        self.write(self.folder/'receipt.json',self.receipt)
+        module.append_uk_weave(1,self.job,self.folder,{'input':self.source},evidence,self.write)
+        self.assertEqual(self.job['amendments'][-1]['evidence']['supplierVerified'],False)
+
     def test_uk_default_blocks_foreign_product_saved_unknown_or_false_supplier_claims(self):
         evidence=self.prepare_uk()
         for change in [lambda x:x.update(accountId=2),lambda x:x.update(ukPublish={'intent':{}}),

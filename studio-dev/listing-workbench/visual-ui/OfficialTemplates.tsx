@@ -3,21 +3,22 @@ import type { ColourResources, ColourSettings, Parameter } from "./OfficialColou
 import "./official-templates.css";
 type Item = { id: string; name: string; style?: string; width?: number; height?: number; image?: string; promptLength: number; needOptimize?: boolean };
 async function get(url: string) { const r = await fetch(url); const b = await r.json(); if (!r.ok) throw new Error(b.error || "读取原模板失败"); return b; }
-export function OfficialTemplates({ kind, selected, onSelect, title, description, disabled = false }: { kind: "layout" | "repair"; selected: string[]; onSelect: (id: string) => void; title?: string; description?: string; disabled?: boolean }) {
+export function OfficialTemplates({ kind, selected, onSelect, title, description, disabled = false, aplus = false, maxSelected }: { kind: "layout" | "repair"; selected: string[]; onSelect: (id: string) => void; title?: string; description?: string; disabled?: boolean; aplus?: boolean; maxSelected?: number }) {
   const [items, setItems] = useState<Item[]>([]), [error, setError] = useState(""), [search, setSearch] = useState(""), [group, setGroup] = useState(""), [page, setPage] = useState(0), [detail, setDetail] = useState<Record<string, unknown> | null>(null);
-  useEffect(() => { setError(""); setPage(0); void get("/api/image-templates/catalog?kind=" + kind).then(r => setItems(r.items)).catch(e => setError(String(e))); }, [kind]);
+  useEffect(() => { setError(""); setPage(0); void get(aplus ? "/api/studio/aplus-catalog" : "/api/image-templates/catalog?kind=" + kind).then(r => setItems(aplus ? r.layouts : r.items)).catch(e => setError(String(e))); }, [kind, aplus]);
   const filtered = items.filter(i => (!group || i.style?.startsWith(group)) && (i.name + i.id + (i.style || "")).toLowerCase().includes(search.toLowerCase()));
   return <details className="official-library" open>
     <summary>{title || (kind === "layout" ? "官方版式库 · 240 张原配图与原提示词" : "官方修图模板 · 24 项完整配置")}</summary>
     {description && <p>{description}</p>}
     <div className="ot-toolbar"><input aria-label="搜索官方模板" placeholder="搜索编号或名称" value={search} onChange={e => { setSearch(e.target.value); setPage(0); }} />
-      {kind === "layout" && <select aria-label="版式分组" value={group} onChange={e => { setGroup(e.target.value); setPage(0); }}><option value="">全部分组</option>{["C", "L", "A", "M"].map(g => <option key={g}>{g}</option>)}</select>}
+      {kind === "layout" && <select aria-label="版式分组" value={group} onChange={e => { setGroup(e.target.value); setPage(0); }}><option value="">全部分组</option>{(aplus ? ["A", "M"] : ["C", "L", "A", "M"]).map(g => <option key={g}>{g}</option>)}</select>}
       <span>{filtered.length} 项 · 已选 {selected.length}</span></div>
     {error && <p role="alert">{error}</p>}
     <div className="ot-grid">{filtered.slice(page * 18, page * 18 + 18).map(i => <article key={i.id} className={selected.includes(i.id) ? "is-selected" : ""}>
       {i.image && <img src={i.image + "&preview=1"} alt={i.name + " 官方原配图"} loading="lazy" />}
       <strong>{i.name}</strong><small>{i.width} × {i.height} · 原文 {i.promptLength} 字{i.needOptimize ? " · 含原优化指令" : ""}</small>
-      <div><button type="button" disabled={disabled} onClick={() => onSelect(i.id)}>{selected.includes(i.id) ? "取消选用" : "选用"}</button>
+      {aplus && <small>ID {i.id}{selected.includes(i.id) && ` · 第 ${selected.indexOf(i.id) + 1} 个版式`}</small>}
+      <div><button type="button" aria-label={aplus ? `${i.name} ${i.id} ${selected.includes(i.id) ? "取消选用" : "选用"}` : undefined} disabled={disabled || (!selected.includes(i.id) && maxSelected !== undefined && selected.length >= maxSelected)} onClick={() => onSelect(i.id)}>{selected.includes(i.id) ? "取消选用" : "选用"}</button>
         <button type="button" onClick={() => void get("/api/image-templates/item?kind=" + kind + "&id=" + i.id).then(setDetail).catch(e => setError(String(e)))}>查看原文</button></div>
     </article>)}</div>
     <div className="ot-toolbar"><button type="button" disabled={page === 0} onClick={() => setPage(p => p - 1)}>上一页</button><span>{page + 1} / {Math.max(1, Math.ceil(filtered.length / 18))}</span><button type="button" disabled={(page + 1) * 18 >= filtered.length} onClick={() => setPage(p => p + 1)}>下一页</button></div>

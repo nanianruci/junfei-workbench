@@ -9,7 +9,7 @@ function load(product={}){
  const controls={modal:{open:false,showModal(){this.open=true},close(){this.open=false}},factsForm:{values:{},elements:{purchasePriceUniformAcrossVariants:{checked:false},packageWeightUniformAcrossVariants:{checked:false}}},cancelFacts:{}};
  const events={saved:0,messages:[]};
  const context=vm.createContext({URL,structuredClone,names:{},render(){},persist(){events.saved++},
-  window:{addEventListener(){}},product:()=>product,state:{reviews:{}},view:'listing',
+  window:{addEventListener(){}},product:()=>product,state:{reviews:{}},view:'listing',market:'US',
   toast:text=>events.messages.push(text),esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
   document:{getElementById:id=>controls[id]},FormData:class{constructor(form){return new Map(Object.entries(form.values))}},
   fetch(){throw Error('No network calls allowed in form tests')}});
@@ -63,6 +63,35 @@ test('unrelated edits preserve an unchanged partial observation instead of requi
  const {context}=load(),p=product();
  p.supplierVariantCoverage={productId:'p1',sourceUrl:p.sourceUrl,supplierObservedColors:['Brown']};
  assert.deepEqual(plain(context.supplierVariantPatch(p,context.supplierVariantFormValues(p))),{});
+});
+
+test('editing coverage preserves real stock prices exclusions and original supplier labels',()=>{
+ const {context}=load(),p=product();
+ p.supplierVariantCoverage={productId:p.id,sourceUrl:p.sourceUrl,checkedAt:'2026-12-03T05:00:00Z',evidence:'original.json',
+  supplierObservedColors:['Brown'],supplierObservedSizes:['S'],supplierObservedVariants:[
+   {color:'Brown',size:'S',stock:4,unitPriceCny:'15.40',supplierColor:'棕色',exclusionReason:'缺少实测'}]};
+ const previous=structuredClone(p.supplierVariantCoverage);
+ const form=context.supplierVariantFormValues(p);
+ const result=context.supplierVariantPatch(p,{...form,__svEvidence:'original.json; source checked'});
+ assert.deepEqual(plain(result.supplierVariantCoverage.supplierObservedVariants),previous.supplierObservedVariants);
+ assert.deepEqual(plain(result.supplierVariantCoverageHistory),[previous]);
+ assert.deepEqual(p.supplierVariantCoverage,previous);
+});
+
+test('single sampled child can record a sparse supplier matrix with zero stock and source evidence',()=>{
+ const {context}=load(),p=product();
+ p.sourceImport.amazon.variants=p.sourceImport.amazon.variants.slice(0,1);
+ assert.match(context.supplierVariantFields(p),/逐规格供货记录/);
+ const result=context.supplierVariantPatch(p,{...values(),__svPairs:'Brown | S | 0 | | 售罄\nLight Pink | XL | 7 | 45.00',
+  __svCount:'2',__svRaw:'Original supplier selection and stock text'});
+ assert.deepEqual(plain(result.supplierVariantCoverage.supplierObservedVariants),[
+  {color:'Brown',size:'S',stock:0,exclusionReason:'售罄'},
+  {color:'Light Pink',size:'XL',stock:7,unitPriceCny:'45.00'}]);
+ assert.equal(result.supplierAvailabilityEvidence.combinationCount,2);
+ assert.equal(result.supplierAvailabilityEvidence.sourceUrl,p.sourceUrl);
+ for(const invalid of ['Brown | S | -1 | 10','Brown | S | 1.5 | 10','Brown | S | 4 | NaN']){
+  assert.throws(()=>context.supplierVariantPatch(p,{...values(),__svPairs:invalid}));
+ }
 });
 test('untrusted labels and evidence are escaped in the actual form HTML',()=>{
  const {context}=load(),p=product();p.sourceImport.amazon.variants[0].color_name='<img onerror=alert(1)>';

@@ -67,7 +67,7 @@ def prepare(user, tid, data):
         raise ValueError('竞品ASIN格式无效')
     asins = list(dict.fromkeys(value.upper() for value in re.split(r'[\s,，;；]+', raw.strip()) if value))
     if len(asins) > 5 or any(not re.fullmatch('[A-Z0-9]{10}', value) for value in asins):
-        raise ValueError('竞品ASIN须为最多5个有效编号，或留空使用已有研究或前台观察候选')
+        raise ValueError('竞品ASIN须为最多5个有效编号，或留空使用档案已存资料')
     with agent.LOCK, closing(agent.connect()) as c, c:
         c.execute('BEGIN IMMEDIATE')
         task = agent.owned(c, user, tid)
@@ -111,6 +111,9 @@ def prepare(user, tid, data):
         if facts.get('ok') is not True or selection.get('ok') is not True or selection.get('skipped'):
             issues = facts.get('issues') or ['选品准入证据没有明确通过']
             raise ValueError('选品与货源资料尚未通过：' + '；'.join(str(item) for item in issues)[:1000])
+        research = agent.inspect_research(probe)
+        if not research['ok']:
+            raise ValueError('请先补齐产品档案的竞品资料：' + '；'.join(research['issues']))
         if agent.workspace_revision() != revision:
             raise ValueError('核验期间工作台资料已变化，请刷新后重试')
         now = time.time()
@@ -122,10 +125,10 @@ def prepare(user, tid, data):
             'autoSourcing': task.get('autoSourcing'), 'budgetCny': task.get('budgetCny'),
         })
         task.update(snapshot=fresh, selectionPolicy=probe['selectionPolicy'],
-                    autoResearch=True, autoListing=True, autoSourcing=False,
+                    autoResearch=False, autoListing=True, autoSourcing=False,
                     researchAsins=asins, budgetCny=budget, executionScope=SCOPE,
                     cursor=1, status='queued', pauseRequested=False,
-                    reason='研究与文案接续已排队；点击开始后执行，止于文案，不作图或操作ERP',
+                    reason='文案接续已排队；点击开始后使用档案资料生成文案',
                     updated=now,
                     results={key: value for key, value in task['results'].items() if key == 'plan'},
                     copyHandoff={'at': now, 'scope': SCOPE, 'budgetCny': budget,
@@ -138,7 +141,7 @@ def prepare(user, tid, data):
             task['workspaceRevision'] = revision
         agent.put(c, task)
         agent.event(c, task, 'copy_handoff_prepared',
-                    '已按明确选择排队研究与文案；预算不是硬封顶；未调用模型、未启动任务、未授权图片或ERP',
+                    '已使用档案资料排队文案；预算不是硬封顶；未调用模型、未启动任务、未授权图片或ERP',
                     scope=SCOPE, budgetCny=budget, researchAsins=asins,
                     budgetEnforcement='record_only_not_hard_cap')
     return agent.public(task)

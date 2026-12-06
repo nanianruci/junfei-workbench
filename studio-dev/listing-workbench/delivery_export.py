@@ -30,7 +30,8 @@ def variant_rows(product, sku):
             key=variant_colours.colour_key(color)
             ref=next((r for r in refs if key in {variant_colours.colour_key(name) for name in
                 (product.get('assetColorBindings',{}).get(r['url']),r.get('color'),r.get('english'))}),{})
-            yield child,color,ref.get('english',color),size,ref.get('url',''),'observed_amazon_child; supplier availability unverified',asin
+            origin='observed_supplier_variant'if row.get('origin')=='supplier_variant'else'observed_amazon_child'
+            yield child,color,ref.get('english',color),size,ref.get('url',''),origin+'; supplier availability unverified',asin
         return
     sizes=[s.strip() for s in re.split(r'[,，、;；\n]',str(product.get('sizeNames') or '')) if s.strip()]
     for n,ref in enumerate(refs,1):
@@ -50,13 +51,14 @@ def export_variant_scope(product):
     if not isinstance(observed,list) or not isinstance(eligible,list):
         return product,[]
     asins={row.get('asin') for row in eligible if isinstance(row,dict) and row.get('asin')}
-    kept=[row for row in observed if isinstance(row,dict) and row.get('asin') in asins]
+    skus={row.get('sku') for row in eligible if isinstance(row,dict) and row.get('sku')}
+    kept=[row for row in observed if isinstance(row,dict) and (row.get('sku') in skus or row.get('asin') in asins)]
     reasons={row.get('asin'):row.get('reason') for row in amazon.get('excludedVariants') or [] if isinstance(row,dict)}
     excluded=[{'sku':row.get('sku'),'sourceAsin':row.get('asin'),
                'color':row.get('color_name') or row.get('color'),
                'size':row.get('size_name') or row.get('size'),
                'reason':reasons.get(row.get('asin')) or 'not_in_listing_eligible_variants'}
-              for row in observed if isinstance(row,dict) and row.get('asin') not in asins]
+              for row in observed if isinstance(row,dict) and row.get('sku') not in skus and row.get('asin') not in asins]
     return {**product,'sourceImport':{**source,'amazon':{**amazon,'variants':kept}}},excluded
 def image_colour(product,plan):
     color=product.get('masterColor') or ''
@@ -72,6 +74,9 @@ def image_colour(product,plan):
     return re.sub(r'[\\/:*?"<>|\x00-\x1f]','_',str(color)).strip(' .')[:60] or ''
 
 def build(product,listing,view=None):
+    if product.get('engineGallerySelection') is not None:
+        from image_engine_gallery import build_export
+        return build_export(product,listing)
     view=view if view is not None else studio_bridge.get_view(product)
     public={k:listing.get(k,'') for k in FIELDS}
     if not any(public.values()):raise ValueError('该产品尚未保存文案')

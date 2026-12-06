@@ -20,6 +20,15 @@ function fixture(){
  return{input,draft,published,row};
 }
 const sourceRows=input=>[{id:202,market_id:91,country_code:'US',market:{alias:input.store},sku:input.goods.parentSku}];
+test('a UK COAT with a missing parent battery value cannot reach readiness, queries or submit',async()=>{
+ const f=fixture();f.input.destination.countryCode=f.draft.data.country_code='GB';
+ f.draft.data.product_type_name='COAT';let sideEffects=0;
+ const forbidden=()=>{sideEffects++;throw Error('must not reach publication');};
+ await assert.rejects(()=>publishNative({},f.input,{},async()=>{},
+  {readDraft:async()=>f.draft,readiness:forbidden,query:forbidden,submit:forbidden}),
+  e=>e.code==='PARENT_REQUIRED_ATTRIBUTE_MISSING');
+ assert.equal(sideEffects,0);
+});
 function onlineFixture(published,id='404'){
  const online=structuredClone(published);online.data.id=id;online.data.status='online';online.data.items.forEach((v,n)=>{v.pid=id;v.status='online';v.asin='REALMOCK'+n;});return online;
 }

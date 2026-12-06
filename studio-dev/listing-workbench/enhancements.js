@@ -28,7 +28,7 @@ let listingTextProvider='文案服务';
 function syncLabel(text){let el=document.getElementById('serverStatus');if(!el){el=document.createElement('span');el.id='serverStatus';el.className='badge';document.querySelector('header .user').prepend(el)}el.textContent=text}
 persist=function(options){basePersist();if(options?.invalidateReview!==false)invalidateReview();if(serverReady&&!syncConflict){syncPending=true;syncLabel('有修改待保存');clearTimeout(syncTimer);syncTimer=setTimeout(pushState,450)}};
 function invalidateReview(){const p=product();if(p&&p.status==='已通过'&&view!=='reviews'){p.status='需修改';state.reviews[p.id]={copy:false,images:false,note:'审核通过后内容发生变化，请重新确认'};basePersist()}}
-async function pushState(){if(syncBusy||!serverReady||syncConflict||!syncPending)return;syncBusy=true;syncPending=false;let failed=false;syncLabel('正在保存…');try{const body=JSON.stringify({revision:serverRevision,state});if(new Blob([body]).size>64*1024*1024)throw Error('产品库超过 64 MB 保存上限，请先下载备份并联系管理员');const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body});const data=await r.json();if(r.status===409){syncConflict=true;syncPending=true;syncLabel('保存冲突 · 请备份');toast(data.error);showConflict();return}if(!r.ok)throw Error(data.error);serverRevision=data.revision;syncLabel('已保存到数据库')}catch(e){failed=true;syncPending=true;syncLabel('保存失败 · 点击重试');document.getElementById('serverStatus').onclick=pushState;toast('服务端保存失败，修改保留在当前页面，请勿刷新：'+e.message)}finally{syncBusy=false;if(syncPending&&!syncConflict&&!failed)setTimeout(pushState,450)}}
+async function pushState(){if(syncBusy||!serverReady||syncConflict||!syncPending)return;syncBusy=true;syncPending=false;let failed=false;syncLabel('正在保存…');try{const body=JSON.stringify({revision:serverRevision,state});if(new Blob([body]).size>128*1024*1024)throw Error('产品档案超过 128 MiB 保存上限，请先下载备份并联系管理员');const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body});const data=await r.json();if(r.status===409){syncConflict=true;syncPending=true;syncLabel('保存冲突 · 请备份');toast(data.error);showConflict();return}if(!r.ok)throw Error(data.error);serverRevision=data.revision;syncLabel('已保存到数据库')}catch(e){failed=true;syncPending=true;syncLabel('保存失败 · 点击重试');document.getElementById('serverStatus').onclick=pushState;toast('服务端保存失败，修改保留在当前页面，请勿刷新：'+e.message)}finally{syncBusy=false;if(syncPending&&!syncConflict&&!failed)setTimeout(pushState,450)}}
 async function flushWorkspace(){
  if(!serverReady)throw Error('尚未连接工作空间，请连接后重试');
  const deadline=Date.now()+15000;
@@ -42,20 +42,23 @@ render=function(){if(view==='settings'){baseRender();document.getElementById('cr
 function enhance(){if(view==='listing'){const box=document.querySelector('.grid .box');const p=product();const old=box.querySelectorAll('.fact');old[2].innerHTML='<span>已上传素材</span>'+((p.assets||[]).length)+' 张';old[3].innerHTML='<span>已记录资料</span>'+esc(p.material||'材质待填写')+' / '+esc(p.dimensions||'尺寸待填写');const btn=document.createElement('button');btn.className='btn';btn.textContent='编辑资料与变体';btn.onclick=editFacts;box.insertBefore(btn,document.getElementById('toimages'));if(document.getElementById('saveStatus'))document.getElementById('saveStatus').textContent='输入后自动保存';}if(view==='images')addAssets();}
 function supplierVariantFormValues(p){
  const c=p.supplierVariantCoverage||{};
+ const availability=p.supplierAvailabilityEvidence||{};
  return {__svEnabled:'1',__svColours:(c.supplierObservedColors||[]).join(', '),__svSizes:(c.supplierObservedSizes||[]).join(', '),
   __svSource:c.sourceUrl||p.sourceUrl||'',__svChecked:c.checkedAt||'',__svEvidence:c.evidence||'',
-  __svPairs:(c.supplierObservedVariants||[]).map(v=>v.color+' | '+v.size).join('\n')};
+  __svPairs:(c.supplierObservedVariants||[]).map(v=>[v.color,v.size,v.stock??'',v.unitPriceCny??'',v.exclusionReason||''].join(' | ').replace(/(?: \| )+$/,'')).join('\n'),
+  __svCount:String(availability.combinationCount??availability.observedCombinations??''),
+  __svRaw:availability.raw||availability.rawFile||availability.rawEvidenceFile||availability.evidenceFile||''};
 }
 function supplierVariantFields(p){
  const children=p.sourceImport?.amazon?.variants;
- if(!(Array.isArray(children)&&children.length>1)&&!p.supplierVariantCoverage)return '';
+ if(!(Array.isArray(children)&&children.length)&&!p.supplierVariantCoverage&&!p.selectionHandoff)return '';
  const f=supplierVariantFormValues(p),colours=[...new Set((children||[]).map(v=>v.color_name).filter(Boolean))],sizes=[...new Set((children||[]).map(v=>v.size_name).filter(Boolean))];
- return `<fieldset style="border:1px solid #dae1d7;border-radius:7px;padding:10px 14px;margin-top:12px"><legend>同一货源的变体选项</legend><input type="hidden" name="__svEnabled" value="1"><p>在同一货源页面核对可见选项，无需逐色另找货源。不要把已采集的Amazon选项直接当成供货范围。选项相符不代表逐SKU库存。</p><p class="sub">已采集颜色：${esc(colours.join(', '))}<br>已采集尺码：${esc(sizes.join(', '))}</p><label>货源可见颜色（按对应的Amazon颜色名记录，用逗号分隔）<textarea name="__svColours" maxlength="12000">${esc(f.__svColours)}</textarea></label><label>货源可见尺码（用逗号分隔）<input name="__svSizes" maxlength="4000" value="${esc(f.__svSizes)}"></label><label>观察的货源链接<input name="__svSource" maxlength="2000" value="${esc(f.__svSource)}"></label><label>观察时间（ISO时间，必须含时区）<input name="__svChecked" placeholder="YYYY-MM-DDTHH:mm:ss+08:00" value="${esc(f.__svChecked)}"></label><label>来源证据（采集记录、页面原文或已保存文件）<textarea name="__svEvidence" maxlength="12000">${esc(f.__svEvidence)}</textarea></label><label>已明确记录的具体组合（可选，每行 颜色 | 尺码；不自动扩展组合）<textarea name="__svPairs" maxlength="50000">${esc(f.__svPairs)}</textarea></label></fieldset>`;
+ return `<fieldset style="border:1px solid #dae1d7;border-radius:7px;padding:10px 14px;margin-top:12px"><legend>同一货源的变体选项</legend><input type="hidden" name="__svEnabled" value="1"><p>在同一货源页面核对可见选项，无需逐色另找货源。不要把已采集的Amazon选项直接当成供货范围。选项相符不代表逐SKU库存。</p><p class="sub">已采集颜色：${esc(colours.join(', '))}<br>已采集尺码：${esc(sizes.join(', '))}</p><label>货源可见颜色（按对应的Amazon颜色名记录，用逗号分隔）<textarea name="__svColours" maxlength="12000">${esc(f.__svColours)}</textarea></label><label>货源可见尺码（用逗号分隔）<input name="__svSizes" maxlength="4000" value="${esc(f.__svSizes)}"></label><label>观察的货源链接<input name="__svSource" maxlength="2000" value="${esc(f.__svSource)}"></label><label>观察时间（ISO时间，必须含时区）<input name="__svChecked" placeholder="YYYY-MM-DDTHH:mm:ss+08:00" value="${esc(f.__svChecked)}"></label><label>来源证据（采集记录、页面原文或已保存文件）<textarea name="__svEvidence" maxlength="12000">${esc(f.__svEvidence)}</textarea></label><label>逐规格供货记录（每行 颜色 | 尺码 | 实际库存 | 单价CNY | 排除原因）<textarea name="__svPairs" maxlength="50000">${esc(f.__svPairs)}</textarea></label><p class="sub">库存 0 表示售罄。缺少实测或同款证据时填写具体排除原因。仅有颜色和尺码的旧记录可继续保留。</p><label>原货源实际观察的规格总数<input name="__svCount" inputmode="numeric" value="${esc(f.__svCount)}"></label><label>库存与报价原文或已保存证据文件<textarea name="__svRaw" maxlength="100000">${esc(f.__svRaw)}</textarea></label></fieldset>`;
 }
 function supplierVariantPatch(p,data){
  if(data.__svEnabled!=='1')return {};
  const previous=supplierVariantFormValues(p),keys=Object.keys(previous).filter(k=>k!=='__svEnabled');
- const value=k=>String(data[k]||'').trim();
+ const value=k=>String(data[k]??previous[k]??'').trim();
  if(keys.every(k=>value(k)===previous[k].trim()))return {};
  if(!p.supplierVariantCoverage&&keys.filter(k=>k!=='__svSource').every(k=>!value(k)))return {};
  const list=k=>[...new Set(value(k).split(/[,，\n]+/).map(v=>v.trim()).filter(Boolean))];
@@ -72,9 +75,37 @@ function supplierVariantPatch(p,data){
   supplierObservedColors:colours,supplierObservedSizes:sizes,status:'user_recorded_visible_options_not_stock_confirmation',
   scope:'User-recorded visible options; not a stock, exact-match or profit attestation.'};
  const pairText=value('__svPairs');
- if(pairText){coverage.supplierObservedVariants=pairText.split(/\n/).filter(v=>v.trim()).map(line=>{const a=line.split(/[|｜]/).map(v=>v.trim());if(a.length!==2||!a[0]||!a[1])throw Error('具体组合请每行填写 颜色 | 尺码');return {color:a[0],size:a[1]}})}
+ if(pairText){coverage.supplierObservedVariants=pairText.split(/\n/).filter(v=>v.trim()).map(line=>{
+  const a=line.split(/[|｜]/).map(v=>v.trim());
+  if(a.length<2||a.length>5||!a[0]||!a[1])throw Error('具体组合请每行填写 颜色 | 尺码 | 库存 | 单价CNY | 排除原因');
+  const old=source===offer(p.supplierVariantCoverage?.sourceUrl)?(p.supplierVariantCoverage?.supplierObservedVariants||[]).find(row=>row.color===a[0]&&row.size===a[1]):null;
+  const row={...structuredClone(old||{}),color:a[0],size:a[1]};
+  if(a.length>2){
+   if(a[2]&&!/^\d+$/.test(a[2]))throw Error('库存须为实际观察的非负整数');
+   if(a[2]&&!Number.isSafeInteger(Number(a[2])))throw Error('库存数值超出有效范围');
+   delete row.stock;
+   if(a[2])row.stock=Number(a[2]);
+   delete row.unitPriceCny;
+   if(a[3]){
+    if(!/^\d+(?:\.\d+)?$/.test(a[3])||!Number.isFinite(Number(a[3]))||Number(a[3])<=0)throw Error('人民币单价须为实际观察的正数');
+    row.unitPriceCny=a[3];
+   }
+   delete row.exclusionReason;
+   if(a[4])row.exclusionReason=a[4];
+  }
+  return row;
+ })}
  else if(p.supplierVariantCoverage?.supplierObservedVariants&&source===offer(p.supplierVariantCoverage.sourceUrl))throw Error('同一货源已有具体组合记录，不能清空绕过缺口；请保留或按实际记录修正。');
  const patch={supplierVariantCoverage:coverage};
+ const availabilityChanged=['__svCount','__svRaw','__svSource','__svChecked'].some(k=>value(k)!==previous[k].trim());
+ if(availabilityChanged&&(value('__svCount')||value('__svRaw'))){
+  const count=value('__svCount');
+  if(count&&(!/^\d+$/.test(count)||!Number.isSafeInteger(Number(count))))throw Error('观察规格总数须为非负整数');
+  const availability={sourceUrl:value('__svSource'),observedAt:time.toISOString(),raw:value('__svRaw')};
+  if(count)availability.combinationCount=Number(count);
+  patch.supplierAvailabilityEvidence=availability;
+  if(p.supplierAvailabilityEvidence)patch.supplierAvailabilityEvidenceHistory=[...(p.supplierAvailabilityEvidenceHistory||[]),structuredClone(p.supplierAvailabilityEvidence)];
+ }
  if(p.supplierVariantCoverage)patch.supplierVariantCoverageHistory=[...(p.supplierVariantCoverageHistory||[]),structuredClone(p.supplierVariantCoverage)];
  return patch;
 }

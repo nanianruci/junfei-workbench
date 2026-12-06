@@ -1,6 +1,10 @@
+2026-11-26 最新配图规则（用户要求，取代旧“逐色整套换色”）：默认 variant_image_policy=colour-main-shared-secondary-v1、automatic_recolour=false。先制作并完整过检一套母版七图：白底主图1、细节2、不同人物/场景/展示的原模板种草3、有真实数据的尺码1。各颜色第1张须为对应真实颜色且独立过检；第2–7张共用母版相同文件、相同顺序与SHA，附图保留母版实际颜色，不冒称已换色。无需制作、修复或等待其余颜色的附图。已有合格各色主图直接复用，缺主图按真实同款色图单独制作白底图；默认不再调用GPU换色或生成式换色。原图/模板执行/结构/袖口/材质/文字/构图/尺码与主图颜色质检全部保留，失败旧图及次数不改为通过。仅同款颜色变体共享，非同款/结构/图案或尺寸证据不适用时仍阻断。正式 image_engine_gallery 显式提交 variantImagePolicy，非母版每色slots仅1个主图handle；服务端复核原母版及各色主图后共享6图，逐SKU仍明确回读完整7图。导出与ERP仅上传唯一文件，所有SKU的附图都显式指向同一组图片；N色需要N+6个唯一文件。该配图规则不等于自动发布授权，也不启用已暂停或无限循环；未知原提交仍先对账。
+
+默认整款不建立逐色换色jobs。主图已有过检结果时只查询/引用原任务；其他颜色只补真实颜色白底主图。正式图库selection显式传variantImagePolicy="colour-main-shared-secondary-v1"，variants中每色slots仅1个主图handle；原母版第2–7图自动复用原文件。下面换色参数仅供用户以后另行要求的独立任务，不能据此恢复本轮换色。
+
 # 持久图片任务
 
-默认工作台 `http://127.0.0.1:18769`。复用当前目标已登录的 Ego TaskSpace 与 Page；脚本不会创建、接管或结束其他工作区，也不会读取密码或模型 API Key。CLI执行完由当前代理依 ego-browser 规则结束浏览器工作。
+默认工作台 `http://127.0.0.1:18765`。复用当前目标已登录的 Ego TaskSpace 与 Page；脚本不会创建、接管或结束其他工作区，也不会读取密码或模型 API Key。CLI执行完由当前代理依 ego-browser 规则结束浏览器工作。
 
 先在本地写 JSON。每个 `source`、`maskFile` 均为真实图片的绝对路径。`productId` 必须属于当前账号。输出目录首次绑定输入；修改输入时使用新的版本目录。不同 jobs 串行提交，逐项保存真实回执。
 
@@ -87,3 +91,34 @@ GPU渲染使用原生曲线算法、纹理上传和11级GLSL链；相同参数�
 
 
 用户明确允许生成式颜色变体时，`mode=repair`可传`generatedColourVariant={"sourceTaskId":"已完成且独立过检的同款母版任务","sourceResultIndex":0,"targetColour":"Black"}`，source必须是该原结果的完整文件，referenceFiles只放1张真实同款目标颜色照片。后端核对同账号/商品/母版SHA与已通过状态，从原结果绑定真实模板和完整原文；生成输入顺序为母版、目标实图、原模板（若有）。尺码图禁止进入此路径，继续共用原文件。此为明确的Codex生成式编辑，不能宣称选区外像素零变化或冒充原GPU换色。原单次自动纠正上限保留；独立QA同时检查真实目标色、材质层次、所有重复衣料/细节窗、非目标内容、原构图、准确文字及原模板。所有必需flag显式为true且无问题才可交付。适用当前用户已批准的任务，不把本次批准变为所有未来任务的默认授权。
+
+
+新建批处理默认 `stopOnNonPass:true`：某任务未通过、源文件读取失败或提交状态不明，保存原意图/任务/失败后停止后续提交，不能因命令行退出就假定远程执行已停止。需要主动停止当前批次时，在该输出目录写 `batch-control.json` 为 `{"action":"stop"}`；当前已提交任务按原ID收尾，新任务不再提交。批次停止不取消提供方任务、不重置纠正次数、不授予质检通过；状态不明先对账。旧描述文件保持原语义，不自动开启新批次或重新发送。
+
+原图细节新版可在 `apparelSuite.sourceDetailPolicy` 显式传 `source-grounded-details-v1`，生成前只看同款原片识别部件结构/花纹分布，三项新增原图检查与原质检共同阻断。生成式颜色变体可用 `generatedColourVariant.policy="source-grounded-colour-variant-v3"`，要求新版母版完整过检；按真实目标图分别识别底色和图案色，不能继承母版锁色文字或只凭颜色名。原有请求/失败/质检和每图一次自动纠正上限不改。
+
+
+`--reconcile-only` 仅查询并下载原目录中已有taskId的任务，供正式后端接续完成后归档。它保留批次stopped原因，跳过未提交或提交未知且无taskId的条目；不会上传、重建payload、清计数或提交新模型，也不要求已归档原图仍在原路径。正常执行仍检查原片SHA及完整意图；未决提交先查原工作台记录，不能用只读模式创造新任务。
+
+布料细节可显式选 `apparelSuite.sourcePatternAnchor="planner-detail-anchor-v1"`，由视觉策划返回真实原片内detail/sourceCrop，工具读取原像素作为额外模型参考，不手选坐标、不伸缩或修饰该参考，也不代替最终逐图与模板质检。
+
+
+双色纹样衣料可用mode:"colour"、patternPalette:true和targetReferenceFile，由工具自动建立真实目标衣料块证据并计算原GPU曲线。source仍须当前过检母版图；不传maskFile、target或colourSettings手调。原选区和完整成图QA不变。若当前商品已有v4 targetMaterialWitness，可用patternWitnessTaskId复用该目标证据，原v4失败结果不变，不继承失败为通过。该路径不调用图片生成模型，全部真实样本和选区分析回执仍需保存。
+
+
+原批次在图片提交前因本地工具明确失败停止，且后台原工具显示upgradeAllowed:true时，可对同一job和output使用--continue-tool-upgrade。脚本仅调用该原工具的正式retry，保存原停止原因与新旧工具号，不重置colourAttempts/selection或图片纠正次数。未知、同版本失败、已有图片payload/taskId不适用。--reconcile-only仍只读，两种参数不能混用。
+
+
+三次全局选区分析已用完时，后台可能提供native-instance-last-plan-replay-v1的一次本地模型接续；通过同一目录的--continue-tool-upgrade执行。它重用原最后全局计划、原点位和失败，不新增全局计划，只核实局部冲突点与重新计算本地候选，并按原数字/独立标准复核一次。此接续失败后停止，不能换requestId清次数或再派生本地接续。
+
+
+共用附图模式下缺少某色主图时，直接以该色真实同款原片新建白底单图（不是编辑母版换色）：`mode="suite"`、`count=1`、`preserveSourcePixels=false`、`apparelSuite={"counts":{"white":1},"sourceDetailPolicy":"source-grounded-details-v1"}`，source为该色已登记真实供应商原片的完整文件。不要设置generatedColourVariant。正式图库复核原生单白底图任务/原源SHA/对应颜色/原细节契约及sourceColourMatched等全部原质检，随后只将其第1图与母版共用六张附图绑定同色真实SKU。已有过检主图无需重做；旧已过检换色主图可按原证明复用，但不提交新的换色任务。
+
+
+## 原片保真主图
+
+新服装请求含白底位时服务端冻结 mainProductionPolicy=original-source-main-v1。主图原图须已是中性白底方图并保留完整商品；默认只自动取景和等比缩放，保留源图的姿态、造型与真实清晰度。完整简报与当前白底分镜按实际生产方式校验，旧摄影分镜只存历史。原片内部RGB不经生成重绘，JPEG交付有单独编码来源链。
+
+当前已有明确失败的颜色主图可用同一 scripts/workbench_images.py 提交 mode=suite、原 source、brief 和 sourceMainRecovery={sourceTaskId:原任务ID}。服务端按商品和真实源SHA固定唯一派生任务；保留原生成与失败台账，先核实真实选区，再执行完整成图检查。sourceMainContextRecovery、sourceMainSelectionRecovery、sourceMainPlanContextRecovery 仅用于后端已核实且允许的旧版工具故障，均绑定原任务并有一次上限，不作常规返修按钮。未知状态只查原任务，不新开同源任务。
+
+检查 actual task results[].productionMethod=verified-source-pixel-main-v1、sourcePixelMainProof、compositionReview 和完整 review；正式图库需 reviewed+verified_supplier_photo_derivative 真实来源，不能给它伪造 providerJobId。原片派生与每店发布授权分开。

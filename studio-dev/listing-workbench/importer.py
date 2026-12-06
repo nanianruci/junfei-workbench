@@ -154,20 +154,7 @@ def preview(data):
     url=f'https://www.amazon.{MARKET_DOMAINS[market]}/dp/{asin}' if asin else ''
     warnings=[];amazon={'title':'','bullets':[],'description':'','referenceImages':[]}
     if asin:
-        try:
-            import sellersprite
-            item=sellersprite.Client().connect().call('asin_detail',{'marketplace':market,'asin':asin})
-            amazon.update(title=str(item.get('title') or ''),bullets=[x for x in (item.get('features') or []) if isinstance(x,str)],brand=str(item.get('brand') or ''),provider='SellerSprite MCP')
-            for key in ('zoomImageUrl','image','imageUrl','mainImage','images','imageUrls'):
-                values=item.get(key,[])
-                if isinstance(values,str):values=[values]
-                if isinstance(values,list):
-                    for value in values:
-                        if isinstance(value,str) and value.startswith('https://') and value not in amazon['referenceImages']:amazon['referenceImages'].append(value)
-            if not amazon['title']:warnings.append('卖家精灵未返回商品标题，请稍后重试或补充参考资料。')
-            warnings.append('亚马逊资料为竞品参考，不自动作为自有产品材质、尺寸等事实；关键词与评论请进入产品工作台联合分析。')
-        except Exception:
-            warnings.append('卖家精灵商品详情读取失败，本次未采集到亚马逊资料，请重试；货源导入仍可独立进行。')
+        warnings.append('已识别 ASIN。商品详情、关键词与评论请从选品资料包导入。')
     supplier={'url':f'https://detail.1688.com/offer/{offer.group(1)}.html' if offer else source, 'title':'','attributes':{},'images':[]}
     if offer:
         import supplier_capture

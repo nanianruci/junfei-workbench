@@ -158,9 +158,16 @@ export interface PlanQuality {
   vision_tier_label?: string;
 }
 
+export type AplusFormat = "advanced" | "basic" | "mobile";
+export interface AplusSettings {
+  format: AplusFormat;
+  layoutTemplateIds: string[];
+}
+
 export interface Plan {
   _projectId?: string;
   deliverable: "gallery" | "aplus";
+  aplusSettings?: AplusSettings;
   sceneDirectionFields?: Record<string, [string, Record<string, string>]>;
   sizeEvidenceStatus?: string;
   sourceAnalysis?: { views: SourceObservation[]; layoutCount: number };

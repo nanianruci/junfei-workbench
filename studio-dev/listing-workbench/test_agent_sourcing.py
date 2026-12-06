@@ -236,14 +236,16 @@ class AgentSourcingTests(unittest.TestCase):
             'subject':'Supplier fixture product','attributes':[{'name':k,'value':v} for k,v in attrs.items()]})+'</script>'
 
     def test_public_source_updates_snapshot_and_chains_research_listing(self):
-        task=self.create(autoResearch=True,researchAsins='B012345678',autoListing=True)
         research={'market':'US','sources':[{'status':'ok','asin':'B012345678','title':'Fixture competitor'}],
                   'keywords':[{'phrase':'cotton item','selected':True}], 'structure':'Fixture only'}
+        self.product['competitorResearch'] = {'US': research}
+        self.save()
+        task=self.create(autoListing=True)
         listing={'title':'Cotton item','bullets':'a\nb\nc\nd\ne','description':'Fixture copy','terms':'cotton item'}
-        with patch('importer.read_supplier',side_effect=lambda url: importer.parse_supplier(self.html(),url)) as fetch, patch('provider.settings_public',return_value={'hasKey':True}),patch('sellersprite.public',return_value={'hasKey':True}),patch('competitors.analyse',return_value=research) as analyse,patch('provider.generate_listing',return_value={'copy':listing}) as generate:
+        with patch('importer.read_supplier',side_effect=lambda url: importer.parse_supplier(self.html(),url)) as fetch, patch('provider.settings_public',return_value={'hasKey':True}),patch('competitors.analyse') as analyse,patch('provider.generate_listing',return_value={'copy':listing}) as generate:
             result=self.drive(task)
         fetch.assert_called_once_with('https://detail.1688.com/offer/123.html')
-        analyse.assert_called_once(); generate.assert_called_once()
+        analyse.assert_not_called(); generate.assert_called_once()
         self.assertTrue(result['results']['facts']['ok'])
         self.assertTrue(result['sourcingReportAvailable'])
         self.assertTrue(result['listingDraftAvailable'])

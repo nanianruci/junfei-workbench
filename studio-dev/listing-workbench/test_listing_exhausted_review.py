@@ -28,7 +28,7 @@ class ExhaustedReviewTests(unittest.TestCase):
         self.root = Path(self.temp.name);self.fixture = json.loads(FIXTURE.read_text(encoding='utf-8'))
         self.jid = self.fixture['originalJobId'];self.product = copy.deepcopy(self.fixture['product'])
         self.pid = self.product['id'];self.model_settings = {'provider':'codex_tools',
-            'model':'gpt-6-sol', 'path':'/chat/completions', 'api_key':'isolated-not-a-credential'}
+            'model':'gpt-6-sol', 'path':'/chat/completions', 'api_key':'example-unit-test-key'}
         self.patches = [patch.object(jobs,'DB',self.root/'studio.sqlite3'),
             patch.object(jobs,'THREAD_FACTORY'), patch.object(jobs,'ACTIVE',set()),
             patch.object(jobs,'RUNTIME','isolated-exhausted-runtime'),
@@ -135,7 +135,7 @@ class ExhaustedReviewTests(unittest.TestCase):
         frozen['lastIssues']=[{**issue,'bullet':2,'quote':lines[1],'reason':'Isolated heading2 needs editing'},
                              issue,
                              {**issue,'bullet':5,'quote':lines[4],'reason':'Isolated heading5 needs editing'}]
-        frozen['repairInstruction']='Repair only explicitly frozen bullets2,3,5; all other fields immutable.'
+        frozen['repairInstruction']=provider.exhausted_repair_instruction(frozen['targetBullets'])
         self.job['error']='五点未通过检查，已达到自动返修次数，未覆盖现有文案：'+ ';'.join(
             finding['reason'] for finding in frozen['lastIssues'])+'；初稿回执 '+self.refs[0]['id']
         with jobs.database() as db:jobs.save(db,self.job)
