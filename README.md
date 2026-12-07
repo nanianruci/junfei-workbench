@@ -13,6 +13,12 @@
 
 本次是源码同步，不启动模型、采集、ERP上传或发布，也不改变原电脑的运行数据。
 
+## 完整离线配套下载
+
+[下载完整配套（2026-12-07）](https://github.com/nanianruci/junfei-workbench/releases/tag/v2026.12.07-support)。包括已构建工作台、完整模板资源、本地模型权重、离线依赖、工具和安装器。下载五个 `Junfei-*.zip`、`SHA256SUMS.txt` 及 `Verify-Downloads.ps1`，校验后解压到同一新目录，运行 `Setup.cmd`、`Check-Tools.cmd`、`Start-Workbench.cmd`。
+
+[安装与账号配置说明](support/20261207/README-Complete-Package.md) · [包清单及校验值](support/20261207/assets.json)。配套固定对应源码提交 `281d48f`；不含真实密钥、账号数据库或历史任务，目标笔记本须自行登录、配置模型和店铺后试跑。
+
 ## 目录
 
 - `studio-dev/listing-workbench/`：Python后端、账号隔离、商品与原生图片/文案/ERP任务。

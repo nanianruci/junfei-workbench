@@ -1,0 +1,62 @@
+{
+  "sourceCommit": "281d48fc36391a52a232c9eccf05b8523fb750f6",
+  "files": 2059,
+  "rawBytes": 3851804606,
+  "assets": [
+    {
+      "name": "FILES-SHA256.json",
+      "bytes": 547946,
+      "sha256": "3d4787bf816a4cff0f63ba6aaa1b895eb51f445a4db132f84dbf229737d47aae",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/FILES-SHA256.json"
+    },
+    {
+      "name": "Junfei-Core-20261207.zip",
+      "bytes": 20830478,
+      "sha256": "dd8a294d7d23ce44c0aaffdd8259d7369af4ec18b8e39b2d23c5d9314f6c227f",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/Junfei-Core-20261207.zip"
+    },
+    {
+      "name": "Junfei-Matting-Parser-Weights-20261207.zip",
+      "bytes": 1174875155,
+      "sha256": "f8b1df4bc7d03bc7572cdb51ba17fd5f5f4bf22ee0337ca6175b6b77683660a9",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/Junfei-Matting-Parser-Weights-20261207.zip"
+    },
+    {
+      "name": "Junfei-Offline-Tools-20261207.zip",
+      "bytes": 1184315129,
+      "sha256": "4ca86832ee9f6f615038ed426d5b321c92586760f5ba5c794f70d947d3444db4",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/Junfei-Offline-Tools-20261207.zip"
+    },
+    {
+      "name": "Junfei-SAM2-Weights-20261207.zip",
+      "bytes": 897897696,
+      "sha256": "121db4824d5eeba423fd2b38f6df8cee976926c8f81b01dff369009059394417",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/Junfei-SAM2-Weights-20261207.zip"
+    },
+    {
+      "name": "Junfei-Templates-20261207.zip",
+      "bytes": 529139892,
+      "sha256": "c5cd944914c611505793d5ea94156203228060e20fadda95de2c050241357737",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/Junfei-Templates-20261207.zip"
+    },
+    {
+      "name": "README-Complete-Package.md",
+      "bytes": 3415,
+      "sha256": "231acaa085f37bff7bdee2608fb4f5d8b79ab47c9bd8f6643af62be5a3c8173a",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/README-Complete-Package.md"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "bytes": 500,
+      "sha256": "58ee6beaf415ed3c47fe6f5da9756af40b2ede9b2d114c49ced269d1dfdaa21f",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/SHA256SUMS.txt"
+    },
+    {
+      "name": "Verify-Downloads.ps1",
+      "bytes": 611,
+      "sha256": "bfaa6090aac39c80534f05c3ca2bbae2c1c62c497630371fcc20c185f06c5034",
+      "downloadUrl": "https://github.com/nanianruci/junfei-workbench/releases/download/v2026.12.07-support/Verify-Downloads.ps1"
+    }
+  ],
+  "releaseUrl": "https://github.com/nanianruci/junfei-workbench/releases/tag/v2026.12.07-support"
+}

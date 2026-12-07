@@ -1,0 +1,53 @@
+{
+  "state": "passed",
+  "checks": [
+    "entry models/local-instance/runtime.template.json",
+    "entry models/foreground-matting/runtime.template.json",
+    "entry official-image-templates/manifest.json",
+    "entry visual-ui/dist/studio.js",
+    "entry desktop_launcher.py",
+    "syntax setup_models.py",
+    "syntax verify_model_env.py",
+    "syntax check_tools.py",
+    "upstream digest local-instance",
+    "upstream digest local-instance",
+    "trusted model manifest local-instance",
+    "upstream digest foreground-matting",
+    "trusted model manifest foreground-matting",
+    "upstream digest u2net_cloth_seg.onnx",
+    "upstream digest schp-atr-18-int8-static.onnx",
+    "upstream digest mobile_sam_image_encoder.onnx",
+    "upstream digest sam_mask_decoder_single.onnx",
+    "packaged Node and sharp",
+    "offline resolver requirements-offline.txt",
+    "offline resolver sam2-requirements.txt",
+    "offline resolver foreground-requirements.txt"
+  ],
+  "notPerformed": [
+    "target laptop installation",
+    "live model API",
+    "GPU rendering",
+    "ERP or publishing"
+  ],
+  "cleanPackageSmoke": {
+    "state": "passed",
+    "checks": [
+      "fresh core extraction",
+      "offline app environment installation",
+      "project config discovery",
+      "backend import",
+      "local HTTP health",
+      "local UI response"
+    ],
+    "liveProductionWorkersStarted": false,
+    "providerRequests": 0,
+    "ERPRequests": 0,
+    "targetLaptopVerified": false
+  },
+  "installerSignatureChecks": {
+    "Python-3.12.10-x64.exe": "Valid",
+    "Microsoft-VC-Redist-x64.exe": "Valid",
+    "EGO-Lite-Setup.exe": "Valid",
+    "Ziniao-6.28.22.26-x64.exe": "Valid"
+  }
+}
